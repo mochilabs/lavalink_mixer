@@ -121,7 +121,8 @@ committed with beat matching active. `strategy` reports the selected `Transition
 `degraded_filter_sweep`, `absolute_fallback`, or `crossfade`). `targetBpm`,
 `rateRatio`, and `fadeBeats` report its target tempo, source speed ratio, and
 number of fade beats. A fallback reports `beatMatched=false`,
-`rateRatio=1.0`, and its reason. `durationMs` is the remaining overlap window; `lateMs`
+`rateRatio=1.0`, and its reason. `curve` is the fade shape frozen into the plan
+(`equalPower`, `linear`, or `sCurve`). `durationMs` is the remaining overlap window; `lateMs`
 records preparation delay beyond the planned start.
 
 The `outgoing={...}` and `incoming={...}` groups snapshot cached planning inputs:

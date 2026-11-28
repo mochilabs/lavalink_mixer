@@ -18,6 +18,8 @@ data class CrossfadePlan(
     val reason: String? = fallbackReason,
     /** Recipe this plan was derived from; null for plain crossfades. Travels with the plan so a re-plan can't swap it. */
     val recipe: TransitionRecipe? = null,
+    /** Guild fade curve frozen at planning, so a settings change can't reshape a running fade. The recipe-less gain path uses it directly. */
+    val curve: RampCurve = RampCurve.EQUAL_POWER,
 )
 
 /** Timing rules for silence-trimmed transitions. */

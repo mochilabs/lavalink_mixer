@@ -9,6 +9,7 @@ package io.github.mochilabs.mixer
 internal class MixerSettings(config: MixerConfig) {
     @Volatile var crossfadeEnabled: Boolean = config.crossfadeEnabled
     @Volatile var crossfadeMs: Long = config.crossfadeMs
+    @Volatile var crossfadeCurve: RampCurve = config.crossfadeCurve
     @Volatile var fadeInMs: Long = config.fadeInMs
     @Volatile var duckLevel: Float = config.duckLevel
     @Volatile var duckFadeMs: Long = config.duckFadeMs

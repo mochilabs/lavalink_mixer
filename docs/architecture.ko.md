@@ -136,13 +136,14 @@ flowchart TD
     L0 -->|"Async domain (log2 diff > margin)"| Async["DOWNBEAT_CUT (confident + energetic) or ABSOLUTE_FALLBACK"]
     L0 -->|"Missing / weak grid"| L1{"Valid envelope features?"}
     L1 -->|"Yes"| Sweep["Level 1: DEGRADED_FILTER_SWEEP (20Hz -> 3000Hz HPF)"]
-    L1 -->|"No"| Fallback["Level 2: ABSOLUTE_FALLBACK (Equal-Power Crossfade)"]
+    L1 -->|"No"| Fallback["Level 2: ABSOLUTE_FALLBACK (일반 크로스페이드)"]
 ```
 
 - **실시간 무할당 DSP (`MixerFilter`)**:
   - `CrossoverLR4`: 200Hz 4차 Linkwitz-Riley 크로스오버(총 16 biquad)를 송출·수신 양쪽에 동일 적용해 그룹 딜레이 불일치를 없애고 15ms 스무딩 램프로 베이스 스왑을 수행합니다. 전환 활성 시 직전 100ms 메인 PCM으로 프리롤하여 시작 틱을 안정화합니다.
   - `PcmBiquadFilter`: 열화 전환 시 송출 스트림에 20Hz → 3000Hz 하이패스 스윕을 적용합니다.
   - `RecentPcmBuffer`: 크로스오버 프리롤용으로 최근 메인 PCM 100ms를 담는 스테레오 링 버퍼입니다(탐색 시 초기화).
-  - Echo Out은 음량이 갑자기 커졌다 줄어드는 문제로 제거했으며, 템포 차이가 큰 전환은 원래 템포의 이퀄 파워 크로스페이드(`tempo_diff_exceeded`)로 처리합니다.
+  - Echo Out은 음량이 갑자기 커졌다 줄어드는 문제로 제거했으며, 템포 차이가 큰 전환은 원래 템포의 일반 크로스페이드(`tempo_diff_exceeded`)로 처리합니다.
+- **페이드 커브**: 플래너는 이퀄 파워 페이드 램프를 만들고, `GuildMixer`가 이를 길드의 `crossfadeCurve`로 바꿉니다(`TransitionRecipe.withFadeCurve`). 커브는 `CrossfadePlan.curve`에도 복사되어 레시피가 없는 경로(`CrossfadeEngine.applyFadeGains`)에서 사용됩니다. 커브는 계획 시점에 고정되므로 REST 변경이 진행 중인 페이드를 바꾸지 않습니다. 필터 스윕 램프는 선형을 유지합니다.
 - **전환 다양성 (`TransitionMemory`)**: 최근 길드 내 전환 전략 이력에 곱셈 페널티를 적용하고, 점수 차가 근소(`rank` 보너스 `< 0.10`, 명확한 우위 `>= 0.15` 미달)할 때 트랙 쌍 시드로 기계적 반복을 줄입니다.
 - **오버레이 (`OverlaySlot`)**: `sequential` 또는 최대 `maxParallelOverlays`개까지 `parallel` 공존 TTS/효과음 재생을 지원하며 좌/우/양쪽 채널 라우팅과 메인 음악 덕킹(`duckLevel`)을 적용합니다.

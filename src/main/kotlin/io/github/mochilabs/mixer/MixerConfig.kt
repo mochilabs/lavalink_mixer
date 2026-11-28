@@ -9,6 +9,8 @@ import org.springframework.stereotype.Component
 class MixerConfig {
     var crossfadeEnabled: Boolean = true
     var crossfadeMs: Long = 5000
+    /** Fade shape: EQUAL_POWER (default), LINEAR, or S_CURVE. Spring also accepts `equal-power` and `s-curve`. */
+    var crossfadeCurve: RampCurve = RampCurve.EQUAL_POWER
     var fadeInMs: Long = 300
     var duckLevel: Float = 0.2f
     var duckFadeMs: Long = 300

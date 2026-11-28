@@ -77,6 +77,22 @@ class XfadeVoicePathTest {
     }
 
     @Test
+    fun `advance follows the selected s curve`() {
+        val m = mixer()
+        m.beginXfadeForTest(48_000, RampCurve.S_CURVE)
+
+        // Smoothstep at a quarter of the fade: 3(0.25)^2 - 2(0.25)^3 = 0.15625.
+        var gains = m.advance(12_000, 1L)
+        assertEquals(1f - 0.15625f, gains.main, 1e-5f)
+        assertEquals(0.15625f, gains.sub, 1e-5f)
+
+        gains = m.advance(12_000, 1L)
+        assertEquals(0.5f, gains.main, 1e-5f)
+        assertEquals(0.5f, gains.sub, 1e-5f)
+        m.destroy()
+    }
+
+    @Test
     fun `sub output counted only while overlap active`() {
         val m = mixer()
         m.noteSubOutput(100)

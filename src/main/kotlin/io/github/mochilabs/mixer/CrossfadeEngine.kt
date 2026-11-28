@@ -11,9 +11,6 @@ import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.put
 import org.slf4j.LoggerFactory
 import java.util.concurrent.atomic.AtomicLong
-import kotlin.math.PI
-import kotlin.math.cos
-import kotlin.math.sin
 
 /** Identity of a planned transition; any change to these fields means the plan is stale. */
 internal data class TransitionFence(val outgoing: AudioTrack?, val incoming: AudioTrack?, val epoch: Long, val seq: Long, val slotRevision: Long)
@@ -162,6 +159,8 @@ internal class CrossfadeEngine(
     @Volatile var xfadeEndSample: Long = -1L
         private set
     @Volatile private var xfadeFadeEndSample: Long = -1L
+    /** Fade shape of the running overlap when it has no recipe. */
+    @Volatile private var xfadeCurve: RampCurve = RampCurve.EQUAL_POWER
 
     /** Sets the main and sub gains for the chunk ending at [endOfChunk]; voice thread, lock-free. */
     fun applyFadeGains(endOfChunk: Long, samples: Int) {
@@ -185,10 +184,9 @@ internal class CrossfadeEngine(
                 xfadeLeft = left
                 1f - left.toFloat() / total
             }
-            val u = t.coerceIn(0f, 1f)
-            // Equal-power curve keeps perceived loudness flat through the overlap.
-            deck.mainGain.setNow(cos(u * PI.toFloat() / 2f))
-            deck.subGain.setNow(sin(u * PI.toFloat() / 2f))
+            val curve = xfadeCurve
+            deck.mainGain.setNow(curve.gain(1f, 0f, t))
+            deck.subGain.setNow(curve.gain(0f, 1f, t))
         }
     }
 
@@ -251,7 +249,8 @@ internal class CrossfadeEngine(
     }
 
     /** Test seam: arm a fake overlap so [GuildMixer.advance]/[noteSubOutput] can be driven without players. */
-    fun beginXfadeForTest(totalSamples: Int) {
+    fun beginXfadeForTest(totalSamples: Int, curve: RampCurve = RampCurve.EQUAL_POWER) {
+        xfadeCurve = curve
         xfadeTotal = totalSamples.coerceAtLeast(1)
         xfadeLeft = xfadeTotal
         xfadeStartSample = -1L
@@ -442,7 +441,8 @@ internal class CrossfadeEngine(
                 xfadeStartSample = startSample
                 xfadeEndSample = plan.handoffMs * SAMPLE_RATE / 1000
                 xfadeFadeEndSample = maxOf(startSample + 1, (plan.startMs + plan.overlapMs) * SAMPLE_RATE / 1000)
-                // Sub-track normalization gain: applied on top of the sin curve.
+                xfadeCurve = plan.curve
+                // Sub-track normalization gain: applied on top of the fade curve.
                 activeRecipe = plan.recipe
                 plan.recipe?.let { TransitionMemory.global.record(host.guildId, it.strategy) }
                 subNorm.setNow(host.incomingNormGainLocked(next))
@@ -502,14 +502,16 @@ internal class CrossfadeEngine(
         val beatmatchLog = if (started.beatMatched) {
             "strategy=$recipeStrategy targetBpm=${plan.targetBpm} rateRatio=${plan.rateRatio} fadeBeats=${plan.fadeBeats}"
         } else "strategy=$recipeStrategy rateRatio=1.0"
+        // A filter-sweep recipe keeps its own linear ramps, so report what the recipe runs.
+        val curveLog = "curve=${(plan.recipe?.volumeRamps?.firstOrNull()?.curve ?: plan.curve).wireName}"
         log.info(
-            "crossfade guild={} from='{}' to='{}' beatMatched={} reason={} durationMs={} lateMs={} {} {}",
+            "crossfade guild={} from='{}' to='{}' beatMatched={} reason={} durationMs={} lateMs={} {} {} {}",
             host.guildId, expected.outgoing?.let { titleOf(it) }?.replace('\n', ' ')?.replace('\r', ' '),
             titleOf(next).replace('\n', ' ').replace('\r', ' '), started.beatMatched,
             started.fallbackReason ?: plan.reason ?: "none",
             (plan.handoffMs * SAMPLE_RATE / 1000 - started.startSample) * 1000 / SAMPLE_RATE,
             (started.startSample - plan.startMs * SAMPLE_RATE / 1000) * 1000 / SAMPLE_RATE,
-            beatmatchLog, analysisLog,
+            beatmatchLog, curveLog, analysisLog,
         )
         val mainPosMs = host.playingTrack?.let { host.safePosition(it) } ?: 0L
         host.notifyMixerEvent("overlapStart") {

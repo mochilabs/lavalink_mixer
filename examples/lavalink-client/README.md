@@ -70,12 +70,14 @@ for crossfade, overlays, fade, and PCM mixing. Confirm it with
 
 ## 3. Configure optional features
 
-Crossfade is on by default in plugin config, with a 5-second duration. Example
+Crossfade is on by default in plugin config, with a 5-second duration and the
+`equalPower` curve. `curve` also accepts `linear` and `sCurve`; `sCurve` keeps
+the two tracks from both playing loud for most of a long fade. Example
 per-guild settings:
 
 ```http
 POST /mixer/crossfade
-{"guildId":"123456789012345678","enabled":true,"durationMs":5000}
+{"guildId":"123456789012345678","enabled":true,"durationMs":5000,"curve":"equalPower"}
 
 POST /mixer/fade-in
 {"guildId":"123456789012345678","durationMs":300}

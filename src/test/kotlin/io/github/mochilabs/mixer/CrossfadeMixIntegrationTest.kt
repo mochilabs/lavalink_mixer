@@ -331,6 +331,69 @@ class CrossfadeMixIntegrationTest {
         }
     }
 
+    /**
+     * The curve setting must reach the audio: under the s-curve the two tracks
+     * are never both near full level, while equal power keeps them both loud
+     * through the middle of the fade.
+     */
+    @Test
+    fun `selected fade curve shapes the audible overlap`() {
+        val equalPower = loudOverlapWindows(RampCurve.EQUAL_POWER)
+        val sCurve = loudOverlapWindows(RampCurve.S_CURVE)
+        assertTrue(equalPower >= 4, "equal power should keep both tones loud mid-fade, found $equalPower windows")
+        assertTrue(sCurve <= 1, "the s-curve kept both tones loud for $sCurve windows")
+    }
+
+    /** Counts 250ms windows where both tones are within ~5dB of their peak during a 6s fade. */
+    private fun loudOverlapWindows(curve: RampCurve): Int {
+        val manager = manager()
+        val outgoing = toneFile("mixer-curve-out-${curve.wireName}", 440.0, 12)
+        val incoming = toneFile("mixer-curve-in-${curve.wireName}", 880.0, 12)
+        val mixer = GuildMixer(21L, manager, MixerConfig().apply {
+            crossfadeEnabled = true
+            crossfadeMs = 6_000
+            crossfadeCurve = curve
+            fadeInMs = 0
+            maskMs = 0
+            silenceSkipEnabled = false
+        }, java.util.concurrent.Executor { it.run() })
+        val player = manager.createPlayer()
+        try {
+            val sink = RecordingSink()
+            player.setFilterFactory(PcmFilterFactory { _, _, output ->
+                mutableListOf(mixer.newFilter(RecordingFilter(sink, output)))
+            })
+            mixer.attachMain(iPlayer(21L, player))
+            val trackA = loadTrack(manager, outgoing)
+            player.playTrack(trackA)
+            mixer.queueNext(CompletableFuture.completedFuture(loadTrack(manager, incoming)))
+            var sawOverlap = false
+            var handoffSample = -1
+            pumpUntil(player, mixer) {
+                val size = sink.size
+                if (mixer.isXfadeActive()) sawOverlap = true
+                else if (sawOverlap && handoffSample < 0) handoffSample = size
+                (handoffSample >= 0 && size - handoffSample > sampleRate) || size * 1000L / sampleRate > 20_000
+            }
+            assertTrue(sawOverlap, "the $curve crossfade never armed")
+            val recorded = sink.snapshot()
+            val window = sampleRate / 4
+            val powers = (0 until recorded.size / window).map {
+                goertzelPower(recorded, it * window, (it + 1) * window, 440.0) to
+                    goertzelPower(recorded, it * window, (it + 1) * window, 880.0)
+            }
+            val maxA = powers.maxOf { it.first }
+            val maxB = powers.maxOf { it.second }
+            assertTrue(powers.count { it.first > 0.01 * maxA && it.second > 0.01 * maxB } >= 8, "the $curve fade did not blend")
+            return powers.count { it.first > 0.3 * maxA && it.second > 0.3 * maxB }
+        } finally {
+            player.destroy()
+            mixer.destroy()
+            outgoing.delete()
+            incoming.delete()
+        }
+    }
+
     /** A hard cut is a single straddling window; a real crossfade is sustained. */
     private fun assertBlend(recorded: FloatArray) {
         val window = sampleRate / 4 // 250ms

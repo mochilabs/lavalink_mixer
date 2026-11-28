@@ -166,6 +166,31 @@ class AdaptiveRuntimeTest {
         }
     }
 
+    @Test
+    fun `crossfade endpoint sets and reports the fade curve`() {
+        val manager = DefaultAudioPlayerManager()
+        val plugin = MixerPlugin(manager, MixerConfig())
+        try {
+            val handler = MixerRestHandler(plugin)
+            assertEquals("equalPower", handler.state(1L).body!!.crossfadeCurve)
+            val set = handler.crossfade(CrossfadeRequest("1", enabled = true, durationMs = 15_000, curve = "s-curve")).body!!
+            assertEquals("sCurve", set.crossfadeCurve)
+            assertEquals(15_000L, set.crossfadeMs)
+            // Omitting the curve keeps it.
+            assertEquals("sCurve", handler.crossfade(CrossfadeRequest("1", enabled = true)).body!!.crossfadeCurve)
+            val rejected = kotlin.runCatching {
+                handler.crossfade(CrossfadeRequest("1", enabled = false, curve = "exponential"))
+            }.exceptionOrNull()
+            assertIs<org.springframework.web.server.ResponseStatusException>(rejected)
+            assertEquals(400, rejected.statusCode.value())
+            // A rejected request changes nothing.
+            assertTrue(handler.state(1L).body!!.crossfadeEnabled)
+        } finally {
+            plugin.destroy()
+            manager.shutdown()
+        }
+    }
+
     private fun track(): AudioTrack {
         val id = "adaptive-runtime-${UUID.randomUUID()}"
         lateinit var track: AudioTrack

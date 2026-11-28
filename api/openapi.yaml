@@ -264,6 +264,10 @@ components:
         crossfadeActive: { type: boolean }
         crossfadeEnabled: { type: boolean }
         crossfadeMs: { type: integer, format: int64 }
+        crossfadeCurve:
+          type: string
+          enum: [equalPower, linear, sCurve]
+          description: Fade shape of planned crossfades. The filter-sweep transition keeps its own linear ramps.
         fadeInMs: { type: integer, format: int64 }
         duckLevel: { type: number, format: float }
         normalizationEnabled: { type: boolean }
@@ -323,7 +327,7 @@ components:
           description: Track identifier captured atomically with currentTrackBpm. Clients must compare it to their confirmed current track before displaying the value.
         transitionKind:
           type: string
-          description: Most recently selected transition (none, preserve, short_crossfade, crossfade, beat_matched). The short_crossfade compatibility label denotes an equal-power fallback; its duration honors crossfadeMs, bounded by available outgoing content.
+          description: Most recently selected transition (none, preserve, short_crossfade, crossfade, beat_matched). The short_crossfade compatibility label denotes a plain fallback crossfade that uses crossfadeCurve; its duration honors crossfadeMs, bounded by available outgoing content.
         decisionReason: { type: [string, 'null'] }
         nextTrackBpm:
           type: [number, 'null']
@@ -350,6 +354,14 @@ components:
         guildId: { type: string }
         enabled: { type: boolean }
         durationMs: { type: [integer, 'null'], format: int64, description: "Clamped to [500, 30000] ms when supplied." }
+        curve:
+          type: [string, 'null']
+          description: >-
+            Fade shape: `equalPower` (default; constant total power, both tracks stay loud
+            through most of the fade), `linear`, or `sCurve` (each track stays near its
+            start level longer, so the loud overlap is shortest). Case and separators are
+            ignored (`s-curve`, `S_CURVE`). Omitted keeps the current curve; an unknown
+            name returns 400 and changes nothing. Applies to crossfades planned after the call.
     FadeInRequest:
       type: object
       required: [guildId, durationMs]
@@ -1042,7 +1054,7 @@ paths:
         Changes beat-matching settings without changing BPM detection or crossfade.
         Both must be enabled separately. This endpoint does not require an
         Idempotency-Key. Missing grids, low confidence, or incompatible tempos
-        use ordinary equal-power crossfade when available. Missing or unknown
+        use an ordinary crossfade with the configured curve when available. Missing or unknown
         analysis features retain the configured crossfade duration, bounded by
         available outgoing content; they do not impose a fixed 1.5-second cap.
         Overlap events report

@@ -1,5 +1,6 @@
 package io.github.mochilabs.mixer
 
+import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -8,9 +9,36 @@ enum class TrackTarget {
     INCOMING,
 }
 
-enum class RampCurve {
-    LINEAR,
-    EQUAL_POWER,
+/** Shape of a volume ramp. [wireName] is the REST spelling. */
+enum class RampCurve(val wireName: String) {
+    /** Gain changes at a constant rate; the summed level dips about 3 dB mid-fade. */
+    LINEAR("linear"),
+    /** Constant total power: both tracks stay loud for most of the fade. */
+    EQUAL_POWER("equalPower"),
+    /** Smoothstep: each track stays near its start level longer, so the loud overlap is shortest. */
+    S_CURVE("sCurve");
+
+    /** Gain at [progress] (0..1) of a ramp from [from] to [to]. */
+    fun gain(from: Float, to: Float, progress: Float): Float {
+        val p = progress.coerceIn(0f, 1f)
+        return when (this) {
+            LINEAR -> from + (to - from) * p
+            EQUAL_POWER -> if (from > to) {
+                to + (from - to) * cos(p * PI.toFloat() * 0.5f)
+            } else {
+                from + (to - from) * sin(p * PI.toFloat() * 0.5f)
+            }
+            S_CURVE -> from + (to - from) * (p * p * (3f - 2f * p))
+        }
+    }
+
+    companion object {
+        /** Accepts any case and ignores separators, so `equalPower`, `equal-power`, and `EQUAL_POWER` all match. */
+        fun fromWire(raw: String): RampCurve? {
+            val key = raw.filter { it.isLetterOrDigit() }.lowercase()
+            return entries.firstOrNull { it.name.filter { c -> c.isLetterOrDigit() }.lowercase() == key }
+        }
+    }
 }
 
 enum class FilterType {
@@ -75,6 +103,14 @@ data class TransitionRecipe(
     val filterSweeps: List<ParamAutomation.FilterCutoff> = automations.filterIsInstance<ParamAutomation.FilterCutoff>()
     val hasBassCuts: Boolean get() = bassCuts.isNotEmpty()
 
+    /** Replaces the curve of the equal-power fade ramps; the filter-sweep fallback keeps its linear ramps. */
+    fun withFadeCurve(curve: RampCurve): TransitionRecipe {
+        if (curve == RampCurve.EQUAL_POWER) return this
+        return copy(automations = automations.map {
+            if (it is ParamAutomation.VolumeRamp && it.curve == RampCurve.EQUAL_POWER) it.copy(curve = curve) else it
+        })
+    }
+
     fun gainAt(target: TrackTarget, currentSample: Long, defaultGain: Float): Float {
         var activeRamp: ParamAutomation.VolumeRamp? = null
         var pastRamp: ParamAutomation.VolumeRamp? = null
@@ -91,16 +127,7 @@ data class TransitionRecipe(
         if (activeRamp != null) {
             val span = (activeRamp.endSample - activeRamp.startSample).coerceAtLeast(1L)
             val progress = ((currentSample - activeRamp.startSample).toDouble() / span.toDouble()).coerceIn(0.0, 1.0).toFloat()
-            return when (activeRamp.curve) {
-                RampCurve.LINEAR -> activeRamp.fromGain + (activeRamp.toGain - activeRamp.fromGain) * progress
-                RampCurve.EQUAL_POWER -> {
-                    if (activeRamp.fromGain > activeRamp.toGain) {
-                        cos(progress * Math.PI.toFloat() * 0.5f) * activeRamp.fromGain
-                    } else {
-                        sin(progress * Math.PI.toFloat() * 0.5f) * activeRamp.toGain
-                    }
-                }
-            }
+            return activeRamp.curve.gain(activeRamp.fromGain, activeRamp.toGain, progress)
         }
         return pastRamp?.toGain ?: defaultGain
     }

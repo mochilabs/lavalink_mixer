@@ -48,6 +48,7 @@ class GuildMixer(
 
     var crossfadeEnabled: Boolean by settings::crossfadeEnabled
     var crossfadeMs: Long by settings::crossfadeMs
+    var crossfadeCurve: RampCurve by settings::crossfadeCurve
     var fadeInMs: Long by settings::fadeInMs
     var duckLevel: Float by settings::duckLevel
     var duckFadeMs: Long by settings::duckFadeMs
@@ -851,7 +852,8 @@ class GuildMixer(
     }
 
     /** Test seam: arm a fake overlap so [advance]/[noteSubOutput] can be driven without players. */
-    internal fun beginXfadeForTest(totalSamples: Int) = crossfade.beginXfadeForTest(totalSamples)
+    internal fun beginXfadeForTest(totalSamples: Int, curve: RampCurve = RampCurve.EQUAL_POWER) =
+        crossfade.beginXfadeForTest(totalSamples, curve)
 
     internal fun endXfadeForTest() = crossfade.endXfadeForTest()
 
@@ -1117,7 +1119,9 @@ class GuildMixer(
                 else -> "incoming_unseekable"
             }
             transitionStatus = TransitionStatus("crossfade", reason)
-            return TrimTransition.crossfade(contentEndMs, crossfadeMs)?.copy(beatMatched = false, fallbackReason = reason)
+            return TrimTransition.crossfade(contentEndMs, crossfadeMs)?.copy(
+                beatMatched = false, fallbackReason = reason, curve = crossfadeCurve,
+            )
         }
         val outId = idOf(outgoingTrack)
         val inId = idOf(incomingTrack)
@@ -1132,6 +1136,7 @@ class GuildMixer(
                 beatMatched = false,
                 fallbackReason = "incoming_start_outside_analysis",
                 incomingStartMs = protocol.armedStartPositionMs,
+                curve = crossfadeCurve,
             )
         }
         val inLead = maxOf(
@@ -1155,10 +1160,11 @@ class GuildMixer(
             guildId = guildId,
             memory = TransitionMemory.global,
             trackPairSeed = 31 * (outId?.hashCode() ?: 0) + (inId?.hashCode() ?: 0),
-        )
+        ).withFadeCurve(crossfadeCurve)
         transitionStatus = TransitionStatus(AdaptiveTransitionPlanner.legacyKind(recipe.strategy), recipe.reason)
         return AdaptiveTransitionPlanner.toCrossfadePlan(recipe, contentEndMs)?.copy(
             transitionKind = transitionStatus.kind, reason = transitionStatus.reason, recipe = recipe,
+            curve = crossfadeCurve,
         )
     }
 

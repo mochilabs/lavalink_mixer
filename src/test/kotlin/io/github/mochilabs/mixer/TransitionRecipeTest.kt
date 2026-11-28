@@ -67,4 +67,61 @@ class TransitionRecipeTest {
         assertFalse(recipe.isBassMutedAt(TrackTarget.INCOMING, 72000L), "incoming bass must be unmuted after swap point")
         assertTrue(recipe.isBassMutedAt(TrackTarget.OUTGOING, 72000L), "outgoing bass must be muted after swap point")
     }
+
+    @Test
+    fun `fade curves meet at the ends and differ in the middle`() {
+        for (curve in RampCurve.entries) {
+            assertEquals(1f, curve.gain(1f, 0f, 0f), 1e-6f, "$curve fade-out start")
+            assertEquals(0f, curve.gain(1f, 0f, 1f), 1e-6f, "$curve fade-out end")
+            assertEquals(0f, curve.gain(0f, 1f, 0f), 1e-6f, "$curve fade-in start")
+            assertEquals(1f, curve.gain(0f, 1f, 1f), 1e-6f, "$curve fade-in end")
+        }
+        // A quarter in, the incoming track is quietest under the s-curve.
+        val linear = RampCurve.LINEAR.gain(0f, 1f, 0.25f)
+        val equalPower = RampCurve.EQUAL_POWER.gain(0f, 1f, 0.25f)
+        val sCurve = RampCurve.S_CURVE.gain(0f, 1f, 0.25f)
+        assertEquals(0.25f, linear, 1e-6f)
+        assertEquals(0.38268f, equalPower, 1e-4f)
+        assertEquals(0.15625f, sCurve, 1e-6f)
+        // Ramps that do not end at zero start and finish at their own endpoints.
+        for (curve in RampCurve.entries) {
+            assertEquals(0.2f, curve.gain(0.2f, 1f, 0f), 1e-6f, "$curve partial fade-in start")
+            assertEquals(1f, curve.gain(0.2f, 1f, 1f), 1e-6f, "$curve partial fade-in end")
+            assertEquals(1f, curve.gain(1f, 0.2f, 0f), 1e-6f, "$curve partial fade-out start")
+            assertEquals(0.2f, curve.gain(1f, 0.2f, 1f), 1e-6f, "$curve partial fade-out end")
+        }
+        // Out-of-range progress clamps instead of overshooting.
+        assertEquals(1f, RampCurve.S_CURVE.gain(0f, 1f, 1.5f), 1e-6f)
+    }
+
+    @Test
+    fun `curve wire names parse leniently and reject unknown names`() {
+        assertEquals(RampCurve.EQUAL_POWER, RampCurve.fromWire("equalPower"))
+        assertEquals(RampCurve.EQUAL_POWER, RampCurve.fromWire("equal-power"))
+        assertEquals(RampCurve.S_CURVE, RampCurve.fromWire("sCurve"))
+        assertEquals(RampCurve.S_CURVE, RampCurve.fromWire("S_CURVE"))
+        assertEquals(RampCurve.LINEAR, RampCurve.fromWire("LINEAR"))
+        assertEquals(null, RampCurve.fromWire("exponential"))
+        for (curve in RampCurve.entries) assertEquals(curve, RampCurve.fromWire(curve.wireName))
+    }
+
+    @Test
+    fun `withFadeCurve swaps equal power fades and keeps linear filter sweep ramps`() {
+        val n = 48_000L
+        val recipe = TransitionRecipe(
+            strategy = TransitionStrategy.BEATMATCHED_BLEND,
+            totalSamples = n,
+            sync = BeatSyncConfig(enabled = false, targetBpm = 0f),
+            automations = listOf(
+                ParamAutomation.VolumeRamp(TrackTarget.OUTGOING, 0L, n, 1f, 0f, RampCurve.EQUAL_POWER),
+                ParamAutomation.VolumeRamp(TrackTarget.INCOMING, 0L, n, 0f, 1f, RampCurve.LINEAR),
+                ParamAutomation.BassCut(TrackTarget.INCOMING, 0L, muteLow = true),
+            ),
+        )
+        val swapped = recipe.withFadeCurve(RampCurve.S_CURVE)
+        assertEquals(listOf(RampCurve.S_CURVE, RampCurve.LINEAR), swapped.volumeRamps.map { it.curve })
+        assertEquals(1, swapped.bassCuts.size)
+        assertTrue(recipe.withFadeCurve(RampCurve.EQUAL_POWER) === recipe)
+        assertEquals(0.15625f, swapped.gainAt(TrackTarget.OUTGOING, n * 3 / 4, 1f), 1e-5f)
+    }
 }

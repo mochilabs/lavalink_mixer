@@ -64,7 +64,7 @@
 
 ### 전환 로그 확인
 
-전환 의사결정(`strategy=`, 신뢰도 지표, `overlapEnd` 폴백 사유 등)을 상세히 추적하려면 Lavalink 로깅 설정에서 `GuildMixer` 레벨을 `DEBUG`로 높입니다.
+전환 의사결정(`strategy=`, 계획에 고정된 페이드 커브 `curve=`, 신뢰도 지표, `overlapEnd` 폴백 사유 등)을 상세히 추적하려면 Lavalink 로깅 설정에서 `GuildMixer` 레벨을 `DEBUG`로 높입니다.
 
 ```yaml
 logging:

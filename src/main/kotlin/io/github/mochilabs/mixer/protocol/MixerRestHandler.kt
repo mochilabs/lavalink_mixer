@@ -54,7 +54,13 @@ data class ResetRequest(val guildId: String, val epoch: Long, val windowOpenGrac
 data class ConflictErrorResponse(val error: String, val lastKnownEpoch: Long)
 
 @Serializable
-data class CrossfadeRequest(val guildId: String, val enabled: Boolean, val durationMs: Long? = null)
+data class CrossfadeRequest(
+    val guildId: String,
+    val enabled: Boolean,
+    val durationMs: Long? = null,
+    /** `equalPower`, `linear`, or `sCurve`; omitted keeps the current curve. */
+    val curve: String? = null,
+)
 
 @Serializable
 data class FadeInRequest(val guildId: String, val durationMs: Long)
@@ -170,6 +176,8 @@ data class MixerState(
     val crossfadeActive: Boolean,
     val crossfadeEnabled: Boolean,
     val crossfadeMs: Long,
+    /** Fade shape of planned crossfades: `equalPower`, `linear`, or `sCurve`. */
+    val crossfadeCurve: String,
     val fadeInMs: Long,
     val duckLevel: Float,
     /** Wire protocol version of this plugin's control plane. */
@@ -375,6 +383,7 @@ class MixerRestHandler(private val plugin: MixerPlugin) {
                 crossfadeActive = mixer.isXfadeActive(),
                 crossfadeEnabled = mixer.crossfadeEnabled,
                 crossfadeMs = mixer.crossfadeMs,
+                crossfadeCurve = mixer.crossfadeCurve.wireName,
                 fadeInMs = mixer.fadeInMs,
                 duckLevel = mixer.duckLevel,
                 protocolVersion = 2,
@@ -423,9 +432,15 @@ class MixerRestHandler(private val plugin: MixerPlugin) {
     @PostMapping("/mixer/crossfade")
     fun crossfade(@RequestBody body: CrossfadeRequest): ResponseEntity<MixerState> {
         val guildId = gid(body.guildId)
+        val curve = body.curve?.let {
+            RampCurve.fromWire(it) ?: throw ResponseStatusException(
+                HttpStatus.BAD_REQUEST, "Unknown crossfade curve '$it' (use 'equalPower', 'linear', or 'sCurve')",
+            )
+        }
         val mixer = plugin.getOrCreate(guildId)
         mixer.crossfadeEnabled = body.enabled
         body.durationMs?.let { mixer.crossfadeMs = it.coerceIn(500, 30000) }
+        curve?.let { mixer.crossfadeCurve = it }
         return stateById(body.guildId, guildId)
     }
 

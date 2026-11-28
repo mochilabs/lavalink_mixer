@@ -9,7 +9,7 @@
 
 A Kotlin plugin for [Lavalink v4](https://github.com/lavalink-devs/Lavalink) that mixes audio on the server before Opus encoding.
 
-- Equal-power crossfades and server-managed advancement without overlap.
+- Crossfades with a selectable fade curve (equal power, linear, or s-curve) and server-managed advancement without overlap.
 - An adaptive transition planner that picks one of six strategies per track pair: phrase-matched or short bass swap, beat-matched blend, downbeat cut, filter sweep, or a plain crossfade.
 - Beat matching with 2- to 32-beat fades, temporary tempo adjustment, and recovery to the incoming track's original speed.
 - Bass swaps on a matched 4th-order Linkwitz-Riley crossover, so the two low ends trade places without comb filtering.
@@ -84,6 +84,7 @@ mixer:
   # Crossfade and initial fade-in
   crossfadeEnabled: true
   crossfadeMs: 5000
+  crossfadeCurve: EQUAL_POWER   # EQUAL_POWER, LINEAR, or S_CURVE
   fadeInMs: 300
   handoffBridgeMs: 1500
 
@@ -158,9 +159,9 @@ Analysis extracts head and tail beat grids (tempo, beat phase, downbeat and phra
 | Tempos compatible, bar boundaries uncertain or non-4/4 | `BEATMATCHED_BLEND`: 2-, 4-, or 8-beat phase-snapped fade | `beat_matched` |
 | Tempos too far apart, both downbeats confident, high energy | `DOWNBEAT_CUT`: 10 ms cut on a bar line | `crossfade` |
 | No usable grid, but valid features | `DEGRADED_FILTER_SWEEP`: high-pass sweep, up to 4 s | `crossfade` |
-| Tempos too far apart otherwise, no usable incoming grid, no usable metadata, or no beat count fits `crossfadeMs` | `ABSOLUTE_FALLBACK`: equal-power crossfade at native tempo | `short_crossfade` |
+| Tempos too far apart otherwise, no usable incoming grid, no usable metadata, or no beat count fits `crossfadeMs` | `ABSOLUTE_FALLBACK`: plain crossfade at native tempo, using `crossfadeCurve` | `short_crossfade` |
 
-Tempo comparison is octave-normalized (half and double time count as a match) and uses a deadband around `maxTempoChange`; inside the deadband, energy, rhythm, and key compatibility decide. Fade length never exceeds `crossfadeMs` minus the recovery period. When no 2-, 4-, 8-, 16-, or 32-beat fade fits, the planner uses a plain equal-power crossfade of the configured length (`fade_window_too_short`). A `crossfadeMs` of zero or less produces no overlap.
+Tempo comparison is octave-normalized (half and double time count as a match) and uses a deadband around `maxTempoChange`; inside the deadband, energy, rhythm, and key compatibility decide. Fade length never exceeds `crossfadeMs` minus the recovery period. When no 2-, 4-, 8-, 16-, or 32-beat fade fits, the planner uses a plain crossfade of the configured length and curve (`fade_window_too_short`). A `crossfadeMs` of zero or less produces no overlap.
 
 During a matched transition the incoming track follows the outgoing tempo, then recovers to its original speed before handoff. `overlapMs` is the two-track fade duration, and `recoveryMs` is the incoming-only recovery period within the total transition window. Recovery lasts at least four outgoing beats and about 300 ms per 1% of tempo change, so the return to native speed is gradual. A short `crossfadeMs` shrinks it to keep room for a 2-beat fade, down to 500 ms or 200 ms per 1%. Stretching runs both channels through one stereo SoundTouch instance, so left and right are spliced together and the stereo image stays intact.
 
@@ -174,7 +175,15 @@ Confidence values and thresholds are heuristics that await calibration on repres
 
 ### Crossfade, silence, and normalization
 
-Crossfades use equal-power gains and soft limiting above an absolute mixed amplitude of `0.9`. Handoff position follows consumed incoming source samples, including tempo adjustment, rather than the secondary decoder's buffered position.
+Crossfades use the guild's `crossfadeCurve` and soft limiting above an absolute mixed amplitude of `0.9`. The overlap always lasts `crossfadeMs`; the curve only changes how loud each track is inside it:
+
+| Curve | At ¼ of the fade (outgoing / incoming) | Effect |
+| --- | --- | --- |
+| `equalPower` (default) | 92% / 38% | Constant total power. Both tracks stay clearly audible for most of the fade, so a long fade can feel longer than its setting. |
+| `linear` | 75% / 25% | Constant-rate gain. The summed level dips about 3 dB mid-fade. |
+| `sCurve` | 84% / 16% | Each track stays near its starting level longer and the swap happens in the middle, so the loud overlap is shortest. The level dips about 3 dB mid-fade. |
+
+The curve applies to plain and beat-matched fades. The filter-sweep transition keeps its linear ramps. A change applies to the next planned crossfade, never to one already running. Handoff position follows consumed incoming source samples, including tempo adjustment, rather than the secondary decoder's buffered position.
 
 Silence analysis scans seekable tracks near their start and end. Realtime detection monitors raw main PCM before gain application. For tracks with a known duration, an early cut requires confirmed silence in the tail window after the first five seconds. Streams require at least `max(tailConfirmMs, 3000)` ms of silence. Advancement uses an armed next track when available.
 
@@ -242,7 +251,7 @@ These endpoints do not require `Idempotency-Key`.
 
 | Method | Path | Request |
 | --- | --- | --- |
-| `POST` | `/mixer/crossfade` | `{ guildId, enabled, durationMs? }`, duration 500–30000 ms |
+| `POST` | `/mixer/crossfade` | `{ guildId, enabled, durationMs?, curve? }`, duration 500–30000 ms, curve `equalPower`/`linear`/`sCurve` |
 | `POST` | `/mixer/fade-in` | `{ guildId, durationMs }`, duration 0–10000 ms |
 | `POST` | `/mixer/bpm` | `{ guildId, enabled, scanMs?, beatmatchEnabled?, maxTempoChange?, minConfidence? }` |
 | `POST` | `/mixer/key` | `{ guildId, enabled, scanMs? }` |
@@ -281,7 +290,7 @@ Consume these custom messages on the existing Lavalink WebSocket connection:
 
 Each started crossfade writes one INFO line with `beatMatched`, the decision or
 fallback reason, both tracks' BPM/key estimates and confidence, analysis windows,
-RMS energy, rhythm stability, the selected strategy, and the tempo ratio and fade beats.
+RMS energy, rhythm stability, the selected strategy, the fade curve, and the tempo ratio and fade beats.
 The line names the BPM/key analysis methods and the confidence/tempo limits used
 by the planner. Missing and ambiguous measurements remain explicit. Confidence
 scores are heuristic, and keys describe the sampled windows.

@@ -92,8 +92,10 @@ POST /mixer/crossfade
 Authorization: <Lavalink password>
 Content-Type: application/json
 
-{"guildId":"123456789012345678","enabled":true,"durationMs":5000}
+{"guildId":"123456789012345678","enabled":true,"durationMs":5000,"curve":"equalPower"}
 ```
+
+`curve`는 `equalPower`(기본), `linear`, `sCurve`를 받습니다. 긴 페이드에서 두 곡이 대부분의 시간 동안 함께 크게 들리는 게 싫다면 `sCurve`를 사용합니다.
 
 ```http
 POST /mixer/bpm

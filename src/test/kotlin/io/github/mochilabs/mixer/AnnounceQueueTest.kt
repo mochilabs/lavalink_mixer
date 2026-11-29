@@ -250,6 +250,33 @@ class AnnounceQueueTest {
         }
     }
 
+    @Test
+    fun `finishing an overlay leaves a track that took over the deck playing`() {
+        val manager = manager()
+        val fileA = toneFile("mixer-announce-own-a", 440.0, 5)
+        val fileB = toneFile("mixer-announce-own-b", 660.0, 5)
+        val mixer = GuildMixer(63L, manager, MixerConfig(), java.util.concurrent.Executor { it.run() })
+        val sub = manager.createPlayer()
+        try {
+            // No listener on this deck player, so the test alone decides when overlays end.
+            mixer.installSubPlayerForTest(sub)
+            val plugin = MixerPlugin(manager, MixerConfig())
+            val first = plugin.loadTrack(63L, fileA.absolutePath).get(5, java.util.concurrent.TimeUnit.SECONDS)
+            val second = plugin.loadTrack(63L, fileB.absolutePath).get(5, java.util.concurrent.TimeUnit.SECONDS)
+            plugin.destroy()
+            mixer.startOverlay(first, 0.2f)
+            // The next owner starts on the deck before the finishing overlay stops it.
+            sub.playTrack(second)
+            mixer.overlaysForTest.finishOverlay()
+            assertTrue(sub.playingTrack === second, "finishOverlay stopped a track it does not own")
+        } finally {
+            mixer.destroy()
+            manager.shutdown()
+            fileA.delete()
+            fileB.delete()
+        }
+    }
+
     private fun iPlayer(guildId: Long, ap: AudioPlayer, socket: ISocketContext? = null): IPlayer = Proxy.newProxyInstance(
         javaClass.classLoader,
         arrayOf(IPlayer::class.java),

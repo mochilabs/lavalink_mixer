@@ -91,7 +91,7 @@ flowchart LR
 | 항목 | 구현 상세 |
 | --- | --- |
 | 상태 머신 (`PlaybackState`) | `IDLE`, `PLAYING`, `ARMED`, `NO_NEXT` |
-| 멱등성 & 에포크 게이트 (`EpochGate`) | 최근 64개 `Idempotency-Key` 지문을 `LinkedHashMap`에 유지 (`Duplicate` vs `PayloadMismatch` → HTTP 422); 구 에포크 거부(`Stale` → HTTP 409 `STALE_EPOCH`); `reset` 직후 `windowOpenGraceMs` 동안 `PreResetArrival` 반환. `arm`은 현재 재생 트랙을 기준으로 `outgoingEndPositionMs`를 검증하기 전에 `EpochGate.peek`으로 기등록 키를 먼저 확인하며, 활성 크로스페이드 중단을 위해 `lock`을 잠시 해제했다가 재진입할 때 제어 명령 시퀀스 번호를 재확인해 그사이 다른 제어 명령이 실행되었으면(멱등성 키는 기록된 채로 유지하고) HTTP 409 `SUPERSEDED`를 반환 |
+| 멱등성 & 에포크 게이트 (`EpochGate`) | 최근 64개 `Idempotency-Key` 지문을 `LinkedHashMap`에 유지 (`Duplicate` vs `PayloadMismatch` → HTTP 422); 구 에포크 거부(`Stale` → HTTP 409 `STALE_EPOCH`); `reset` 직후 `windowOpenGraceMs` 동안 `PreResetArrival` 반환(60초를 넘는 값은 60초로 제한). `arm`은 현재 재생 트랙을 기준으로 `outgoingEndPositionMs`를 검증하기 전에 `EpochGate.peek`으로 기등록 키를 먼저 확인하며, 활성 크로스페이드 중단을 위해 `lock`을 잠시 해제했다가 재진입할 때 제어 명령 시퀀스 번호를 재확인해 그사이 다른 제어 명령이 실행되었으면(멱등성 키는 기록된 채로 유지하고) HTTP 409 `SUPERSEDED`를 반환 |
 | REST 엔드포인트 (`MixerRestHandler`) | `/mixer/info`, `/mixer/state`, `/mixer/analyze`, `/mixer/reset`, `/mixer/queue/{arm,invalidate,override}`, `/mixer/{crossfade,fade-in,normalization,silence,bpm,key,beatmatch}`, `/mixer/announce`, `/mixer/announce/{queue,cancel}` |
 | WebSocket 이벤트 (`{op: "mixer"}`) | `MixerNeedNextTrackEvent`, `MixerAdvancedEvent`, `MixerOverriddenEvent`, `overlapStart`, `overlapEnd`, `announceStart`, `announceEnd` |
 
@@ -146,4 +146,4 @@ flowchart TD
   - Echo Out은 음량이 갑자기 커졌다 줄어드는 문제로 제거했으며, 템포 차이가 큰 전환은 원래 템포의 일반 크로스페이드(`tempo_diff_exceeded`)로 처리합니다.
 - **페이드 커브**: 플래너는 이퀄 파워 페이드 램프를 만들고, `GuildMixer`가 이를 길드의 `crossfadeCurve`로 바꿉니다(`TransitionRecipe.withFadeCurve`). 커브는 `CrossfadePlan.curve`에도 복사되어 레시피가 없는 경로(`CrossfadeEngine.applyFadeGains`)에서 사용됩니다. 커브는 계획 시점에 고정되므로 REST 변경이 진행 중인 페이드를 바꾸지 않습니다. 필터 스윕 램프는 선형을 유지합니다.
 - **전환 다양성 (`TransitionMemory`)**: 최근 길드 내 전환 전략 이력에 곱셈 페널티를 적용하고, 점수 차가 근소(`rank` 보너스 `< 0.10`, 명확한 우위 `>= 0.15` 미달)할 때 트랙 쌍 시드로 기계적 반복을 줄입니다.
-- **오버레이 (`OverlaySlot`)**: `sequential` 또는 최대 `maxParallelOverlays`개까지 `parallel` 공존 TTS/효과음 재생을 지원하며 좌/우/양쪽 채널 라우팅과 메인 음악 덕킹(`duckLevel`)을 적용합니다.
+- **오버레이 (`OverlaySlot`)**: `sequential` 또는 최대 `maxParallelOverlays`개까지 `parallel` 공존 TTS/효과음 재생을 지원하며 좌/우/양쪽 채널 라우팅과 메인 음악 덕킹(`duckLevel`)을 적용합니다. 순차 공지는 크로스페이드가 준비 중이거나 진행 중일 때, 그리고 핸드오프 뒤 덱을 멈추고 초기화하는 동안 기다립니다. 2차 리스너는 오버레이 자신의 트랙이 끝났을 때만 오버레이를 종료하며, 정리 작업은 2차 플레이어가 정리 대상 트랙을 아직 재생 중일 때만 멈춥니다.

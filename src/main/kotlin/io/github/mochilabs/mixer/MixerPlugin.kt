@@ -216,12 +216,13 @@ class MixerPlugin(
         try {
             analysisExecutor.execute {
                 try {
-                    mixer.analyzeBlocking(clone)
+                    mixer.runAnalysisRetry(clone)
                 } catch (e: Exception) {
                     log.warn("silence analysis retry failed on guild {}", mixer.guildId, e)
                 }
             }
         } catch (e: RejectedExecutionException) {
+            mixer.analysisRetryRejected()
             log.warn("analysis executor rejected retry on guild {}", mixer.guildId, e)
         }
     }

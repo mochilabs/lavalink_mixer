@@ -224,6 +224,59 @@ class AnnounceQueueTest {
         }
     }
 
+    @Test
+    fun `an overlay started while the deck still plays another track survives that track's REPLACED end`() {
+        val manager = manager()
+        val fileA = toneFile("mixer-announce-stale-a", 440.0, 5)
+        val fileB = toneFile("mixer-announce-stale-b", 660.0, 5)
+        val plugin = MixerPlugin(manager, MixerConfig())
+        try {
+            val guildId = 62L
+            val mixer = plugin.getOrCreate(guildId)
+            val first = plugin.loadTrack(guildId, fileA.absolutePath).get(5, java.util.concurrent.TimeUnit.SECONDS)
+            val second = plugin.loadTrack(guildId, fileB.absolutePath).get(5, java.util.concurrent.TimeUnit.SECONDS)
+            mixer.startOverlay(first, 0.2f)
+            // Release the deck while its track still plays, as a teardown does
+            // when it drops the lock before stopping the secondary player.
+            mixer.overlayForTest(false)
+            mixer.startOverlay(second, 0.2f)
+            assertTrue(mixer.isOverlayActive(), "the previous track's REPLACED end finished the new overlay")
+            assertEquals(second.identifier, mixer.subTrackIdentifier())
+        } finally {
+            plugin.destroy()
+            manager.shutdown()
+            fileA.delete()
+            fileB.delete()
+        }
+    }
+
+    @Test
+    fun `finishing an overlay leaves a track that took over the deck playing`() {
+        val manager = manager()
+        val fileA = toneFile("mixer-announce-own-a", 440.0, 5)
+        val fileB = toneFile("mixer-announce-own-b", 660.0, 5)
+        val mixer = GuildMixer(63L, manager, MixerConfig(), java.util.concurrent.Executor { it.run() })
+        val sub = manager.createPlayer()
+        try {
+            // No listener on this deck player, so the test alone decides when overlays end.
+            mixer.installSubPlayerForTest(sub)
+            val plugin = MixerPlugin(manager, MixerConfig())
+            val first = plugin.loadTrack(63L, fileA.absolutePath).get(5, java.util.concurrent.TimeUnit.SECONDS)
+            val second = plugin.loadTrack(63L, fileB.absolutePath).get(5, java.util.concurrent.TimeUnit.SECONDS)
+            plugin.destroy()
+            mixer.startOverlay(first, 0.2f)
+            // The next owner starts on the deck before the finishing overlay stops it.
+            sub.playTrack(second)
+            mixer.overlaysForTest.finishOverlay()
+            assertTrue(sub.playingTrack === second, "finishOverlay stopped a track it does not own")
+        } finally {
+            mixer.destroy()
+            manager.shutdown()
+            fileA.delete()
+            fileB.delete()
+        }
+    }
+
     private fun iPlayer(guildId: Long, ap: AudioPlayer, socket: ISocketContext? = null): IPlayer = Proxy.newProxyInstance(
         javaClass.classLoader,
         arrayOf(IPlayer::class.java),

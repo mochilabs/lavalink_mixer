@@ -292,7 +292,8 @@ class GuildMixer(
     private val overlays: OverlayController = OverlayController(object : OverlayHost {
         override val guildId: Long get() = this@GuildMixer.guildId
         override val lock: Any get() = this@GuildMixer.lock
-        override val transitionBusyLocked: Boolean get() = crossfade.xfadeActive || crossfade.overlapPreparation != null
+        override val transitionBusyLocked: Boolean get() =
+            crossfade.xfadeActive || crossfade.overlapPreparation != null || crossfade.handoffInFlightLocked
         override val destroyedLocked: Boolean get() = destroyed
         override val subListener: AudioEventListener get() = this@GuildMixer.subListener
 
@@ -308,6 +309,7 @@ class GuildMixer(
         override val mainPlayer: IPlayer? get() = main
         override val playingTrack: AudioTrack? get() = mainTrack()
         override val overlayActive: Boolean get() = overlays.overlayActive
+        override val parallelOverlayActiveLocked: Boolean get() = overlays.hasParallelLocked
         override val destroyedLocked: Boolean get() = destroyed
         override val chainPosSamples: Long get() = chainPos.get()
         override val slotRevision: Long get() = this@GuildMixer.slotRevision
@@ -590,9 +592,11 @@ class GuildMixer(
 
     private val subListener: AudioEventListener = object : AudioEventAdapter() {
         override fun onTrackEnd(player: AudioPlayer, track: AudioTrack, endReason: AudioTrackEndReason) {
-            val overlay = synchronized(lock) { overlays.overlayActive }
+            // Starting an overlay on a deck that still holds another track ends
+            // that track with REPLACED; only the overlay's own end finishes it.
+            val (overlay, ownOverlay) = synchronized(lock) { overlays.overlayActive to (deck.track === track) }
             if (overlay) {
-                overlays.finishOverlay()
+                if (ownOverlay) overlays.finishOverlay()
                 return
             }
             val abort = synchronized(lock) {
@@ -605,17 +609,19 @@ class GuildMixer(
 
         override fun onTrackException(player: AudioPlayer, track: AudioTrack, exception: com.sedmelluq.discord.lavaplayer.tools.FriendlyException) {
             log.warn("secondary track '{}' failed on guild {}: {}", titleOf(track), guildId, exception.toString())
-            subFailed()
+            subFailed(track)
         }
 
         override fun onTrackStuck(player: AudioPlayer, track: AudioTrack, thresholdMs: Long) {
             log.warn("secondary track '{}' stuck on guild {} ({}ms); failover", titleOf(track), guildId, thresholdMs)
-            subFailed()
+            subFailed(track)
         }
 
-        private fun subFailed() {
+        /** Only a failure of the track that currently holds the deck tears it down. */
+        private fun subFailed(track: AudioTrack) {
             val action = synchronized(lock) {
                 when {
+                    deck.track !== track -> 0
                     overlays.overlayActive -> 1
                     crossfade.xfadeActive -> 2
                     else -> 0
@@ -1541,7 +1547,13 @@ class GuildMixer(
 
     internal fun scheduleBaselineAnalysis(track: AudioTrack) = analysis.scheduleBaselineAnalysis(track)
 
+    /** A clone to rescan with [runAnalysisRetry]; none is offered again until that scan ends or [analysisRetryRejected]. */
     fun maybeRetryAnalysis(): AudioTrack? = analysis.maybeRetryAnalysis()
+
+    /** Scans a clone from [maybeRetryAnalysis] and then allows the next retry. */
+    fun runAnalysisRetry(clone: AudioTrack) = analysis.runRetry(clone)
+
+    fun analysisRetryRejected() = analysis.retryRejected()
 
     /** Bounded, cache-only warmup; it never arms a queue slot or mutates playback. */
     fun requestPreanalysis(

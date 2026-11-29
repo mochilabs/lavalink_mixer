@@ -275,12 +275,15 @@ internal class OverlayController(
             if (deck.gen == gen && overlayActive && deck.track === track && ev != null) ev.also { it.sending = true } else null
         }
         if (events == null) {
-            try {
-                sub.stopTrack()
-            } catch (e: Exception) {
-                log.warn("superseded overlay stop failed on guild {}", host.guildId, e)
+            // Whoever superseded this start may already own the deck; leave their track and PCM alone.
+            if (sub.playingTrack === track) {
+                try {
+                    sub.stopTrack()
+                } catch (e: Exception) {
+                    log.warn("superseded overlay stop failed on guild {}", host.guildId, e)
+                }
+                deck.siphon.clear()
             }
-            deck.siphon.clear()
             if (synchronized(host.lock) { overlayActive && deck.track === track }) {
                 finishOverlay()
             }
@@ -380,11 +383,13 @@ internal class OverlayController(
     }
 
     fun finishOverlay() {
+        var ended: AudioTrack? = null
         val (sub, sendEnd) = synchronized(host.lock) {
             if (!overlayActive) return
             overlayActive = false
             val sendEnd = endEventLocked(sequentialEvents)
             sequentialEvents = null
+            ended = deck.track
             deck.track = null
             sequentialOverlayId = null
             sequentialChannel = AnnounceChannel.BOTH
@@ -400,10 +405,15 @@ internal class OverlayController(
         }
         log.info("overlay finished on guild {}", host.guildId)
         if (sendEnd) host.notifyMixerEvent("announceEnd") {}
-        try {
-            sub?.stopTrack()
-        } catch (e: Exception) {
-            log.warn("sub stop failed on guild {}", host.guildId, e)
+        // The deck is free once the lock is released; the next queued
+        // announcement may already play on it, so stop only our own track.
+        val own = ended
+        if (sub != null && (own == null || sub.playingTrack === own)) {
+            try {
+                sub.stopTrack()
+            } catch (e: Exception) {
+                log.warn("sub stop failed on guild {}", host.guildId, e)
+            }
         }
     }
 

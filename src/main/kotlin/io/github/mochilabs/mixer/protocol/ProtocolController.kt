@@ -119,6 +119,20 @@ internal class ProtocolController(
         armedHandoffId = null
     }
 
+    /**
+     * An overlap that consumed the armed track ended without a handoff. Back to
+     * PLAYING with the JIT dedup cleared, so the playing track asks for a new
+     * next track instead of sitting ARMED with nothing queued.
+     */
+    fun reopenAfterLostArmLocked() {
+        if (playbackState != PlaybackState.ARMED) return
+        clearArmedLocked()
+        playbackState = PlaybackState.PLAYING
+        needNextRequestGeneration++
+        needNextFiredAtSeq = -1L
+        needNextDispatchedAtSeq = -1L
+    }
+
     fun shutdown() {
         try {
             actionQueue.shutdownNow()

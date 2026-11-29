@@ -57,11 +57,17 @@ internal class EpochGate(
         lastKnownEpoch = maxOf(lastKnownEpoch, epoch)
         recentRequestIds.clear()
         recentRequestIds[idemKey] = fp
-        windowOpenAt = if (windowOpenGraceMs > 0) System.currentTimeMillis() + windowOpenGraceMs else 0L
+        // Capped: an unbounded grace locks every control command out until the next reset,
+        // and Long.MAX_VALUE would overflow into a negative time that disables the window.
+        windowOpenAt = if (windowOpenGraceMs > 0) {
+            System.currentTimeMillis() + windowOpenGraceMs.coerceAtMost(MAX_WINDOW_OPEN_GRACE_MS)
+        } else 0L
         return ResetResult.Success(lastKnownEpoch)
     }
 
-    private companion object {
+    companion object {
+        /** Upper bound for a reset's `windowOpenGraceMs`. */
+        const val MAX_WINDOW_OPEN_GRACE_MS = 60_000L
         private val log = LoggerFactory.getLogger(EpochGate::class.java)
     }
 }

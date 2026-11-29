@@ -235,4 +235,40 @@ class AdaptiveTransitionPlannerTest {
         assertTrue(recipe.sync.enabled, "no stretch is needed, so the weak rhythm gate must not apply: ${recipe.reason}")
         assertEquals(1.0f, recipe.sync.rateRatio)
     }
+
+    @Test
+    fun `downbeat cut does not throw when the outgoing content ends within 10 ms`() {
+        val outGrid = ExtendedBeatGrid(bpm = 140f, phaseSample = 0L, bpmConfidence = 0.9f, downbeatConfidence = 0.8f)
+        val inGrid = ExtendedBeatGrid(bpm = 100f, phaseSample = 0L, bpmConfidence = 0.9f, downbeatConfidence = 0.8f)
+        val recipe = AdaptiveTransitionPlanner.plan(
+            outgoingGridTail = outGrid,
+            incomingGridHead = inGrid,
+            outgoingFeaturesTail = features(),
+            incomingFeaturesHead = features(),
+            requestedCrossfadeMs = 5000L,
+            contentEndMs = 5L,
+        )
+        assertEquals(TransitionStrategy.DOWNBEAT_CUT, recipe.strategy)
+        assertTrue(recipe.sync.handoffSample <= 5L * 48, "the cut must stay inside the outgoing content")
+    }
+
+    @Test
+    fun `tempo-matched fallback for a too-short incoming track reports the outgoing tempo`() {
+        val outGrid = ExtendedBeatGrid(bpm = 128f, phaseSample = 0L, bpmConfidence = 0.9f, downbeatConfidence = 0.2f)
+        val inGrid = ExtendedBeatGrid(bpm = 126f, phaseSample = 0L, bpmConfidence = 0.9f, downbeatConfidence = 0.2f)
+        val recipe = AdaptiveTransitionPlanner.plan(
+            outgoingGridTail = outGrid,
+            incomingGridHead = inGrid,
+            outgoingFeaturesTail = features(),
+            incomingFeaturesHead = features(),
+            requestedCrossfadeMs = 5000L,
+            contentEndMs = 60000L,
+            incomingDurationMs = 3000L,
+        )
+        assertEquals(TransitionStrategy.BEATMATCHED_BLEND, recipe.strategy)
+        assertEquals(128f, recipe.sync.targetBpm, "a beat-matched plan must report the outgoing tempo")
+        val plan = AdaptiveTransitionPlanner.toCrossfadePlan(recipe, 60000L)!!
+        assertTrue(plan.beatMatched)
+        assertTrue(plan.fadeBeats > 0, "fadeBeats was ${plan.fadeBeats}")
+    }
 }

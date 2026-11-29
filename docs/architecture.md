@@ -410,7 +410,7 @@ operation-specific strings, not hashes of the full JSON body.
 
 Reset keeps the maximum of the previous and supplied epochs, clears prior
 request keys, records its own key, and opens an optional grace window.
-The default grace is 1500 ms. Idempotency is bounded, in-memory behavior,
+The default grace is 1500 ms and values above 60 s are capped. Idempotency is bounded, in-memory behavior,
 not a durable exactly-once guarantee across restarts or cache eviction.
 
 `MixerAdvancedEvent` reports server-driven advancement. The client must sync
@@ -534,6 +534,10 @@ its [research and calibration notes](bpm-detector-design.md) describe policy val
 and the strong-hi-hat octave regression checks. The default scan stays at 30 seconds.
 
 Sequential announcements share the secondary player with crossfades.
+An announcement waits while a crossfade is prepared, running, or still
+stopping and resetting the deck after its handoff. The secondary listener
+finishes an overlay only on its own track's end, and teardown stops the
+secondary player only while it still plays the track being torn down.
 `AnnouncementQueue` defers track resolution until playback and can requeue
 an item if the secondary player becomes busy. Parallel announcements own
 separate players, queues, and gain ramps. Their count defaults to four and

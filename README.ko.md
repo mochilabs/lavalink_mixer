@@ -243,7 +243,7 @@ Content-Type: application/json
 | `POST` | `/mixer/queue/arm` | `{ guildId, epoch, encodedTrack?, isEmpty?, preserveTransition?, startPositionMs?, outgoingEndPositionMs? }` | 다음 곡 또는 빈 큐 수락 |
 | `POST` | `/mixer/queue/invalidate` | `{ guildId, epoch }` | 장전 취소 및 조건에 따른 다음 곡 재요청 |
 | `POST` | `/mixer/queue/override` | `{ guildId, epoch, action, encodedTrack? }` | `STOP` 또는 트랙이 필요한 `PLAY_NOW` 예약 |
-| `POST` | `/mixer/reset` | `{ guildId, epoch, windowOpenGraceMs? }` | 에포크 동기화 및 대기 전환 상태 초기화 |
+| `POST` | `/mixer/reset` | `{ guildId, epoch, windowOpenGraceMs? }` | 에포크 동기화 및 대기 전환 상태 초기화. `windowOpenGraceMs`는 최대 60000 |
 
 ### DSP 설정 및 공지
 

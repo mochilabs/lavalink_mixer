@@ -118,6 +118,13 @@ internal class CrossfadeEngine(
     /** Fence of the overlap being prepared on the action worker, if any. */
     var overlapPreparation: TransitionFence? = null
         private set
+
+    /**
+     * Handoffs that cleared [xfadeActive] but still stop and reset the deck.
+     * An overlay started meanwhile would be muted and un-ducked. Guarded by the host lock.
+     */
+    private var handoffsInFlight = 0
+    val handoffInFlightLocked: Boolean get() = handoffsInFlight > 0
     var xfadeHandoffMs: Long = -1L
         private set
 
@@ -487,10 +494,11 @@ internal class CrossfadeEngine(
                     xfadeFallbackReason = null
                 }
                 // Only restore if the same arm epoch/seq is still active (e.g. transient sub contention),
-                // never when superseded by invalidate/override/reset/re-arm.
+                // never when superseded by invalidate/override/reset/re-arm. Restore the original:
+                // `next` already played on the deck, and Lavaplayer refuses to play an instance twice.
                 if (protocol.gate.lastKnownEpoch == epochAtStart && protocol.advanceSeq.get() == seqAtStart &&
                     host.slotRevision == revisionAtStart && protocol.playbackState == PlaybackState.ARMED) {
-                    if (!host.restoreQueuedLocked(next)) {
+                    if (!host.restoreQueuedLocked(queued)) {
                         log.warn("dropping superseded overlap on guild {}: slot busy", host.guildId)
                     }
                 }
@@ -580,6 +588,17 @@ internal class CrossfadeEngine(
             // second caller replays the whole transition and throws away the
             // mask ramp it just armed.
             if (!xfadeActive) return@doHandoff
+            val sub = deck.track
+            // Clone before tearing anything down, so a failed clone leaves an
+            // intact overlap for abortXfade to unwind.
+            val clone = try {
+                sub?.makeClone()
+            } catch (e: Exception) {
+                log.warn("handoff clone failed on guild {}", host.guildId, e)
+                return@synchronized null
+            }
+            // Released in the finally below, once the deck is stopped and reset.
+            handoffsInFlight++
             // Before anything below changes what the feeder mixes: output
             // after this point is never bridged.
             val sourceMap = handoffSourceMap.freeze()
@@ -588,7 +607,6 @@ internal class CrossfadeEngine(
             val fallbackReason = xfadeFallbackReason
             xfadeBeatMatched = false
             xfadeFallbackReason = null
-            val sub = deck.track
             val armedEnc = protocol.armedEncodedTrack
             protocol.armedTrack = null
             protocol.armedEncodedTrack = null
@@ -606,11 +624,10 @@ internal class CrossfadeEngine(
             xfadeMainTrack = null
             val epochAtStart = protocol.gate.lastKnownEpoch
             val seqAtStart = protocol.advanceSeq.get()
-            if (sub == null) {
+            if (sub == null || clone == null) {
                 deck.resetGainsLocked()
                 Plan(null, epochAtStart, seqAtStart, wasBeatMatched, fallbackReason)
             } else {
-                val clone = sub.makeClone()
                 val subOutMs = subOutputSamples.get() * 1000L / SAMPLE_RATE
                 val subSourceMs = subSourceSamples() * 1000L / SAMPLE_RATE
                 Plan(
@@ -631,102 +648,125 @@ internal class CrossfadeEngine(
                     fallbackReason,
                 )
             }
-        }
-        val handoff = plan.handoff ?: run {
-            // sub==null while xfadeActive was true: inconsistent arming. Do not
-            // leave the state machine PLAYING with nothing queued.
+        } ?: run {
+            // Nothing was changed: unwind the overlap and let the main track
+            // play out (or advance) instead of handing off into a broken clone.
+            abortXfade("handoff clone failed")
             host.fallbackAdvanceOrIdle()
             return
         }
         try {
-            if (handoff.clone.isSeekable) {
-                val duration = handoff.clone.duration
-                handoff.clone.position = if (duration > 0) {
-                    handoff.outputPosition.coerceIn(0, duration)
-                } else {
-                    handoff.outputPosition.coerceAtLeast(0)
-                }
+            val handoff = plan.handoff ?: run {
+                // sub==null while xfadeActive was true: inconsistent arming. Do not
+                // leave the state machine PLAYING with nothing queued.
+                host.fallbackAdvanceOrIdle()
+                return
             }
-        } catch (e: Exception) {
-            log.warn("handoff seek failed on guild {}, starting from 0", host.guildId, e)
-        }
-        val sub = synchronized(host.lock) { deck.player }
-        synchronized(host.playerMutationLock) {
-            // Re-check under lock inside playerMutationLock: if an override/invalidate/reset
-            // arrived while seeking or waiting for playerMutationLock, abort before touching
-            // deck.mainGain or replacing the new main track.
-            val committedSeq = synchronized(host.lock) {
-                if (protocol.gate.lastKnownEpoch != plan.epochAtStart || protocol.advanceSeq.get() != plan.seqAtStart) {
-                    if (deck.track === handoff.source) deck.track = null
-                    deck.resetGainsLocked()
-                    null
-                } else {
-                    if (deck.track === handoff.source) deck.track = null
-                    host.setMaskingLocked(handoff.clone)
-                    protocol.lastCountedTrack = handoff.clone
-                    protocol.advanceSeq.incrementAndGet()
+            try {
+                if (handoff.clone.isSeekable) {
+                    val duration = handoff.clone.duration
+                    handoff.clone.position = if (duration > 0) {
+                        handoff.outputPosition.coerceIn(0, duration)
+                    } else {
+                        handoff.outputPosition.coerceAtLeast(0)
+                    }
                 }
+            } catch (e: Exception) {
+                log.warn("handoff seek failed on guild {}, starting from 0", host.guildId, e)
             }
-            if (committedSeq == null) {
-                try {
-                    sub?.stopTrack()
-                } catch (e: Exception) {
-                    log.warn("sub stop failed on guild {}", host.guildId, e)
+            val sub = synchronized(host.lock) { deck.player }
+            synchronized(host.playerMutationLock) {
+                // Re-check under lock inside playerMutationLock: if an override/invalidate/reset
+                // arrived while seeking or waiting for playerMutationLock, abort before touching
+                // deck.mainGain or replacing the new main track.
+                val committedSeq = synchronized(host.lock) {
+                    if (protocol.gate.lastKnownEpoch != plan.epochAtStart || protocol.advanceSeq.get() != plan.seqAtStart) {
+                        if (deck.track === handoff.source) deck.track = null
+                        deck.resetGainsLocked()
+                        null
+                    } else {
+                        if (deck.track === handoff.source) deck.track = null
+                        host.setMaskingLocked(handoff.clone)
+                        protocol.lastCountedTrack = handoff.clone
+                        protocol.advanceSeq.incrementAndGet()
+                    }
                 }
+                if (committedSeq == null) {
+                    stopDeckIfPlaying(sub, handoff.source)
+                    deck.factory?.resetSpeed()
+                    deck.siphon.clear()
+                    log.warn("crossfade handoff superseded on guild {}; dropping '{}'", host.guildId, titleOf(handoff.source))
+                    // xfadeActive is already false, so the superseding command's abort sends nothing.
+                    host.notifyMixerEvent("overlapEnd") {
+                        put("reason", "aborted")
+                        put("detail", "handoff superseded")
+                        put("beatMatched", plan.wasBeatMatched)
+                        plan.fallbackReason?.let { put("fallbackReason", it) }
+                        putTrack(handoff.source)
+                    }
+                    return
+                }
+                stopDeckIfPlaying(sub, handoff.source)
                 deck.factory?.resetSpeed()
                 deck.siphon.clear()
-                log.warn("crossfade handoff superseded on guild {}; dropping '{}'", host.guildId, titleOf(handoff.source))
-                return
-            }
-            try {
-                sub?.stopTrack()
-            } catch (e: Exception) {
-                log.warn("sub stop failed on guild {}", host.guildId, e)
-            }
-            deck.factory?.resetSpeed()
-            deck.siphon.clear()
-            deck.subGain.setNow(0f)
-            deck.mainGain.setNow(0f)
-            deck.mainGain.rampTo(1f, GuildMixer.msToSamples(settings.maskMs).coerceAtLeast(1))
-            // Handoff carries the sub track's normalization gain over to the
-            // main slot so the incoming track keeps its level through the mask.
-            mainNorm.copyFrom(subNorm)
-            subNorm.setNow(1f)
-            host.resetTailCut()
-            val mainPlayer = host.mainPlayer
-            if (mainPlayer == null) {
-                synchronized(host.lock) {
-                    host.setMaskingLocked(null)
-                    deck.resetGainsLocked()
-                }
-                host.fallbackAdvanceOrIdle()
-                return
-            }
-            try {
-                val bridge = playHandoffClone(mainPlayer, handoff)
-                log.debug(
-                    "crossfade handoff on guild {} at {}ms (sub decoder was at {}ms, " +
-                        "{}ms of sub audio heard, {} frames dropped; {})",
-                    host.guildId, bridge.positionMs.takeIf { it >= 0 } ?: handoff.outputPosition,
-                    handoff.subReportedMs, handoff.subOutMs, handoff.droppedFrames, bridge.describe(),
-                )
-                host.notifyMixerEvent("overlapEnd") {
-                    put("reason", "handoff")
-                    put("beatMatched", plan.wasBeatMatched)
-                    if (!plan.wasBeatMatched && plan.fallbackReason != null) {
-                        put("fallbackReason", plan.fallbackReason)
+                deck.subGain.setNow(0f)
+                deck.mainGain.setNow(0f)
+                deck.mainGain.rampTo(1f, GuildMixer.msToSamples(settings.maskMs).coerceAtLeast(1))
+                // Handoff carries the sub track's normalization gain over to the
+                // main slot so the incoming track keeps its level through the mask.
+                mainNorm.copyFrom(subNorm)
+                subNorm.setNow(1f)
+                host.resetTailCut()
+                val mainPlayer = host.mainPlayer
+                if (mainPlayer == null) {
+                    synchronized(host.lock) {
+                        host.setMaskingLocked(null)
+                        deck.resetGainsLocked()
                     }
-                    putTrack(handoff.source)
+                    host.fallbackAdvanceOrIdle()
+                    return
                 }
-                host.notifyAdvanced("CROSSFADE", plan.epochAtStart, committedSeq, handoff.encodedTrack)
-            } catch (e: Exception) {
-                log.warn("handoff play failed on guild {}", host.guildId, e)
-                synchronized(host.lock) {
-                    host.setMaskingLocked(null)
-                    deck.resetGainsLocked()
+                try {
+                    val bridge = playHandoffClone(mainPlayer, handoff)
+                    log.debug(
+                        "crossfade handoff on guild {} at {}ms (sub decoder was at {}ms, " +
+                            "{}ms of sub audio heard, {} frames dropped; {})",
+                        host.guildId, bridge.positionMs.takeIf { it >= 0 } ?: handoff.outputPosition,
+                        handoff.subReportedMs, handoff.subOutMs, handoff.droppedFrames, bridge.describe(),
+                    )
+                    host.notifyMixerEvent("overlapEnd") {
+                        put("reason", "handoff")
+                        put("beatMatched", plan.wasBeatMatched)
+                        if (!plan.wasBeatMatched && plan.fallbackReason != null) {
+                            put("fallbackReason", plan.fallbackReason)
+                        }
+                        putTrack(handoff.source)
+                    }
+                    host.notifyAdvanced("CROSSFADE", plan.epochAtStart, committedSeq, handoff.encodedTrack)
+                } catch (e: Exception) {
+                    log.warn("handoff play failed on guild {}", host.guildId, e)
+                    synchronized(host.lock) {
+                        host.setMaskingLocked(null)
+                        deck.resetGainsLocked()
+                    }
+                    host.fallbackAdvanceOrIdle()
                 }
-                host.fallbackAdvanceOrIdle()
             }
+        } finally {
+            synchronized(host.lock) { handoffsInFlight-- }
+        }
+    }
+
+    /**
+     * Stops [sub] only while it still plays [track]. Teardown runs after the
+     * deck was released under the lock, so an overlay may already own it.
+     */
+    private fun stopDeckIfPlaying(sub: com.sedmelluq.discord.lavaplayer.player.AudioPlayer?, track: AudioTrack?) {
+        if (sub == null || (track != null && sub.playingTrack !== track)) return
+        try {
+            sub.stopTrack()
+        } catch (e: Exception) {
+            log.warn("sub stop failed on guild {}", host.guildId, e)
         }
     }
 
@@ -860,10 +900,12 @@ internal class CrossfadeEngine(
             deck.subGain.setNow(0f)
             Triple(deck.player, armed, name)
         }
-        try {
-            sub?.stopTrack()
-        } catch (e: Exception) {
-            log.warn("sub stop failed on guild {} (was '{}')", host.guildId, subName, e)
+        if (sub != null && (armedSub == null || sub.playingTrack === armedSub)) {
+            try {
+                sub.stopTrack()
+            } catch (e: Exception) {
+                log.warn("sub stop failed on guild {} (was '{}')", host.guildId, subName, e)
+            }
         }
         deck.factory?.resetSpeed()
         host.notifyMixerEvent("overlapEnd") {

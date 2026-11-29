@@ -222,6 +222,7 @@ class MixerPlugin(
                 }
             }
         } catch (e: RejectedExecutionException) {
+            mixer.analysisRetryRejected()
             log.warn("analysis executor rejected retry on guild {}", mixer.guildId, e)
         }
     }

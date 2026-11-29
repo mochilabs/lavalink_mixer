@@ -224,6 +224,32 @@ class AnnounceQueueTest {
         }
     }
 
+    @Test
+    fun `an overlay started while the deck still plays another track survives that track's REPLACED end`() {
+        val manager = manager()
+        val fileA = toneFile("mixer-announce-stale-a", 440.0, 5)
+        val fileB = toneFile("mixer-announce-stale-b", 660.0, 5)
+        val plugin = MixerPlugin(manager, MixerConfig())
+        try {
+            val guildId = 62L
+            val mixer = plugin.getOrCreate(guildId)
+            val first = plugin.loadTrack(guildId, fileA.absolutePath).get(5, java.util.concurrent.TimeUnit.SECONDS)
+            val second = plugin.loadTrack(guildId, fileB.absolutePath).get(5, java.util.concurrent.TimeUnit.SECONDS)
+            mixer.startOverlay(first, 0.2f)
+            // Release the deck while its track still plays, as a teardown does
+            // when it drops the lock before stopping the secondary player.
+            mixer.overlayForTest(false)
+            mixer.startOverlay(second, 0.2f)
+            assertTrue(mixer.isOverlayActive(), "the previous track's REPLACED end finished the new overlay")
+            assertEquals(second.identifier, mixer.subTrackIdentifier())
+        } finally {
+            plugin.destroy()
+            manager.shutdown()
+            fileA.delete()
+            fileB.delete()
+        }
+    }
+
     private fun iPlayer(guildId: Long, ap: AudioPlayer, socket: ISocketContext? = null): IPlayer = Proxy.newProxyInstance(
         javaClass.classLoader,
         arrayOf(IPlayer::class.java),

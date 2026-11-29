@@ -43,6 +43,12 @@ internal class AnalysisCoordinator(
     )
 
     private var queued: Boolean = false
+    /**
+     * A retry clone was handed out and its scan has not started yet. While the
+     * shared pool is busy, offering another every throttle tick would queue
+     * duplicates that later run back to back, past the failure cap and cooldown.
+     */
+    private var retryQueued: Boolean = false
     /** Latest cache-only request waiting for the guild's single analysis player. */
     private var deferredWarmup: DeferredWarmup? = null
 
@@ -53,6 +59,12 @@ internal class AnalysisCoordinator(
     fun resetLocked() {
         deferredWarmup = null
         state.active = false
+        retryQueued = false
+    }
+
+    /** The executor refused the clone [maybeRetryAnalysis] returned; offer a retry again later. */
+    fun retryRejected() {
+        synchronized(host.lock) { retryQueued = false }
     }
 
     fun destroy() = service.destroy()
@@ -105,7 +117,7 @@ internal class AnalysisCoordinator(
     fun maybeRetryAnalysis(): AudioTrack? {
         val now = System.currentTimeMillis()
         return synchronized(host.lock) {
-            if (queued) return null
+            if (queued || retryQueued) return null
             val mainPlaying = host.playingTrack
             val candidates = host.queuedTracksLocked() + listOfNotNull(
                 if (settings.bpmDetectionEnabled || settings.keyDetectionEnabled || settings.silenceSkipEnabled) mainPlaying else null,
@@ -121,7 +133,7 @@ internal class AnalysisCoordinator(
             } ?: return null
             log.debug("retrying deferred analysis for '{}' on guild {}", titleOf(pending), host.guildId)
             try {
-                pending.makeClone()
+                pending.makeClone().also { retryQueued = true }
             } catch (e: Exception) {
                 log.debug("analysis retry clone failed on guild {}: {}", host.guildId, e.toString())
                 null
@@ -227,6 +239,8 @@ internal class AnalysisCoordinator(
         includeSilence: Boolean = !cacheOnly,
         includeNormalization: Boolean = !cacheOnly,
     ) {
+        // Retries are full (non-cache-only) scans; once one starts, the next may be offered.
+        if (!cacheOnly) synchronized(host.lock) { retryQueued = false }
         val doSilence = settings.silenceSkipEnabled && includeSilence
         val doNorm = settings.normalizationEnabled && includeNormalization
         val doBpm = settings.bpmDetectionEnabled

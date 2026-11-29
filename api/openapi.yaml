@@ -230,7 +230,7 @@ components:
           type: integer
           format: int64
           default: 1500
-          description: Grace window for new arm/invalidate/override keys. Values <= 0 disable it. Retained duplicate keys are checked before this window.
+          description: Grace window for new arm/invalidate/override keys. Values <= 0 disable it; values above 60000 are capped at 60000. Retained duplicate keys are checked before this window.
     ResetResponse:
       type: object
       required: [lastKnownEpoch, protocolVersion]
@@ -589,7 +589,10 @@ components:
             overlapMs: { type: integer, format: int64, description: Duration of the two-track gain fade. }
             recoveryMs: { type: integer, format: int64, description: Incoming-only tempo recovery after the outgoing gain reaches zero. }
             beatMatched: { type: boolean }
-            fadeBeats: { type: integer, enum: [2, 4, 8, 16, 32], description: "Present when beatMatched is true." }
+            fadeBeats:
+              type: integer
+              minimum: 0
+              description: Present when beatMatched is true. Beats in the gain fade at targetBpm; 2, 4, 8, 16, or 32 for a phase-snapped fade, otherwise the rounded count of a tempo-matched fallback whose incoming track is too short to snap.
             targetBpm: { type: number, description: "Outgoing tempo; present when beatMatched is true." }
             rateRatio:
               type: number

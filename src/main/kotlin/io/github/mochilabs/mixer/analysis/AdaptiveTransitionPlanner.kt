@@ -176,7 +176,8 @@ object AdaptiveTransitionPlanner {
                         val totalSamples = 480L // 10ms quick cut
                         val outBarMs = outGrid.periodMs * 4.0
                         val outgoingBarIndex = floor((contentEndMs - outGrid.downbeatMs) / outBarMs).toLong()
-                        val snappedCutMs = (outGrid.downbeatMs + round(outgoingBarIndex * outBarMs).toLong()).coerceIn(10L, contentEndMs)
+                        val snappedCutMs = (outGrid.downbeatMs + round(outgoingBarIndex * outBarMs).toLong())
+                            .coerceIn(minOf(10L, contentEndMs), contentEndMs)
                         val inBarMs = inGrid.periodMs * 4.0
                         val leadMs = incomingLeadMs.coerceAtLeast(0L)
                         val incomingBarIndex = if (leadMs <= inGrid.downbeatMs) 0L else ceil((leadMs - inGrid.downbeatMs) / inBarMs).toLong()
@@ -295,6 +296,7 @@ object AdaptiveTransitionPlanner {
                 nonSyncWindowRecipe(
                     TransitionStrategy.BEATMATCHED_BLEND, requestedCrossfadeMs * SAMPLE_RATE / 1000L, contentEndMs, rateRatio,
                     recoverySamples.coerceAtMost(requestedCrossfadeMs * SAMPLE_RATE / 2000L),
+                    targetBpm = outGrid.bpm,
                 )
             }
         val totalSamples = fadeSamples + recoverySamples
@@ -414,9 +416,11 @@ object AdaptiveTransitionPlanner {
         return nonSyncWindowRecipe(
             TransitionStrategy.BEATMATCHED_BLEND, totalSamples, contentEndMs, rateRatio,
             (recoveryMs * SAMPLE_RATE / 1000L).coerceAtMost(totalSamples / 2),
+            targetBpm = outGrid.bpm,
         )
     }
 
+    /** [targetBpm] is the outgoing tempo a tempo-matched [TransitionStrategy.BEATMATCHED_BLEND] reports; 0 otherwise. */
     private fun nonSyncWindowRecipe(
         strategy: TransitionStrategy,
         totalSamples: Long,
@@ -425,6 +429,7 @@ object AdaptiveTransitionPlanner {
         recoverySamples: Long,
         incomingStartSample: Long = 0L,
         reason: String = strategy.name.lowercase(),
+        targetBpm: Float = 0f,
     ): TransitionRecipe {
         val fadeSamples = (totalSamples - recoverySamples).coerceAtLeast(0L)
         val startSample = (contentEndMs - totalSamples * 1000L / SAMPLE_RATE).coerceAtLeast(0L) * SAMPLE_RATE / 1000L
@@ -433,7 +438,7 @@ object AdaptiveTransitionPlanner {
             totalSamples = totalSamples,
             sync = BeatSyncConfig(
                 enabled = strategy == TransitionStrategy.BEATMATCHED_BLEND,
-                targetBpm = 0f,
+                targetBpm = targetBpm,
                 rateRatio = rateRatio,
                 startSample = startSample,
                 handoffSample = contentEndMs * SAMPLE_RATE / 1000L,

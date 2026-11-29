@@ -53,7 +53,10 @@ class DeferredAnalysisTest {
             tasks.removeFirst().run()
             val retry = assertNotNull(mixer.maybeRetryAnalysis(), "the deferred BPM-only scan was lost after the track became ready")
             assertEquals(incoming.identifier, retry.identifier)
-            mixer.analyzeBlocking(retry)
+            // Past the 250 ms throttle, a retry still waiting for the pool must not be offered again.
+            Thread.sleep(300)
+            assertNull(mixer.maybeRetryAnalysis(), "a pending retry was offered twice")
+            mixer.runAnalysisRetry(retry)
 
             assertEquals("ready", mixer.analysisState())
             assertNull(mixer.peekNextBeatGrid(), "silence must not acquire a fabricated beat grid")

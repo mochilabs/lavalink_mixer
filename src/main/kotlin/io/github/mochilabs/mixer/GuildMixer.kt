@@ -309,6 +309,7 @@ class GuildMixer(
         override val mainPlayer: IPlayer? get() = main
         override val playingTrack: AudioTrack? get() = mainTrack()
         override val overlayActive: Boolean get() = overlays.overlayActive
+        override val parallelOverlayActiveLocked: Boolean get() = overlays.hasParallelLocked
         override val destroyedLocked: Boolean get() = destroyed
         override val chainPosSamples: Long get() = chainPos.get()
         override val slotRevision: Long get() = this@GuildMixer.slotRevision
@@ -1546,8 +1547,11 @@ class GuildMixer(
 
     internal fun scheduleBaselineAnalysis(track: AudioTrack) = analysis.scheduleBaselineAnalysis(track)
 
-    /** A clone to rescan with [analyzeBlocking]; none is offered again until that scan starts or [analysisRetryRejected]. */
+    /** A clone to rescan with [runAnalysisRetry]; none is offered again until that scan ends or [analysisRetryRejected]. */
     fun maybeRetryAnalysis(): AudioTrack? = analysis.maybeRetryAnalysis()
+
+    /** Scans a clone from [maybeRetryAnalysis] and then allows the next retry. */
+    fun runAnalysisRetry(clone: AudioTrack) = analysis.runRetry(clone)
 
     fun analysisRetryRejected() = analysis.retryRejected()
 

@@ -26,6 +26,8 @@ internal interface CrossfadeHost {
     val playingTrack: AudioTrack?
     /** A sequential overlay holds the deck. */
     val overlayActive: Boolean
+    /** At least one parallel overlay is ducking the music. */
+    val parallelOverlayActiveLocked: Boolean
     /** [GuildMixer.destroy] ran; no new players may be created. */
     val destroyedLocked: Boolean
     /** Decode-side position of the main chain, in samples. */
@@ -597,8 +599,6 @@ internal class CrossfadeEngine(
                 log.warn("handoff clone failed on guild {}", host.guildId, e)
                 return@synchronized null
             }
-            // Released in the finally below, once the deck is stopped and reset.
-            handoffsInFlight++
             // Before anything below changes what the feeder mixes: output
             // after this point is never bridged.
             val sourceMap = handoffSourceMap.freeze()
@@ -624,7 +624,7 @@ internal class CrossfadeEngine(
             xfadeMainTrack = null
             val epochAtStart = protocol.gate.lastKnownEpoch
             val seqAtStart = protocol.advanceSeq.get()
-            if (sub == null || clone == null) {
+            val built = if (sub == null || clone == null) {
                 deck.resetGainsLocked()
                 Plan(null, epochAtStart, seqAtStart, wasBeatMatched, fallbackReason)
             } else {
@@ -648,6 +648,9 @@ internal class CrossfadeEngine(
                     fallbackReason,
                 )
             }
+            // Last in the block: the finally below releases it, so nothing may throw in between.
+            handoffsInFlight++
+            built
         } ?: run {
             // Nothing was changed: unwind the overlap and let the main track
             // play out (or advance) instead of handing off into a broken clone.
@@ -675,6 +678,7 @@ internal class CrossfadeEngine(
                 log.warn("handoff seek failed on guild {}, starting from 0", host.guildId, e)
             }
             val sub = synchronized(host.lock) { deck.player }
+            var maskTarget = 1f
             synchronized(host.playerMutationLock) {
                 // Re-check under lock inside playerMutationLock: if an override/invalidate/reset
                 // arrived while seeking or waiting for playerMutationLock, abort before touching
@@ -686,6 +690,8 @@ internal class CrossfadeEngine(
                         null
                     } else {
                         if (deck.track === handoff.source) deck.track = null
+                        // A parallel announcement still talking over the music keeps its duck.
+                        maskTarget = if (host.parallelOverlayActiveLocked) settings.duckLevel.coerceIn(0f, 1f) else 1f
                         host.setMaskingLocked(handoff.clone)
                         protocol.lastCountedTrack = handoff.clone
                         protocol.advanceSeq.incrementAndGet()
@@ -701,7 +707,9 @@ internal class CrossfadeEngine(
                         put("reason", "aborted")
                         put("detail", "handoff superseded")
                         put("beatMatched", plan.wasBeatMatched)
-                        plan.fallbackReason?.let { put("fallbackReason", it) }
+                        if (!plan.wasBeatMatched && plan.fallbackReason != null) {
+                            put("fallbackReason", plan.fallbackReason)
+                        }
                         putTrack(handoff.source)
                     }
                     return
@@ -711,7 +719,7 @@ internal class CrossfadeEngine(
                 deck.siphon.clear()
                 deck.subGain.setNow(0f)
                 deck.mainGain.setNow(0f)
-                deck.mainGain.rampTo(1f, GuildMixer.msToSamples(settings.maskMs).coerceAtLeast(1))
+                deck.mainGain.rampTo(maskTarget, GuildMixer.msToSamples(settings.maskMs).coerceAtLeast(1))
                 // Handoff carries the sub track's normalization gain over to the
                 // main slot so the incoming track keeps its level through the mask.
                 mainNorm.copyFrom(subNorm)
@@ -727,7 +735,7 @@ internal class CrossfadeEngine(
                     return
                 }
                 try {
-                    val bridge = playHandoffClone(mainPlayer, handoff)
+                    val bridge = playHandoffClone(mainPlayer, handoff, maskTarget)
                     log.debug(
                         "crossfade handoff on guild {} at {}ms (sub decoder was at {}ms, " +
                             "{}ms of sub audio heard, {} frames dropped; {})",
@@ -786,7 +794,7 @@ internal class CrossfadeEngine(
      * so its open/seek latency is covered instead of heard as a gap. Falls
      * back to a plain start at [Handoff.outputPosition] with the mask ramp.
      */
-    private fun playHandoffClone(mainPlayer: IPlayer, handoff: Handoff): BridgeResult {
+    private fun playHandoffClone(mainPlayer: IPlayer, handoff: Handoff, mainLevel: Float): BridgeResult {
         val result = BridgeResult()
         val outgoingBuffer = HandoffBridge.bufferOf(mainPlayer.audioPlayer.playingTrack)
         val sourceMap = handoff.sourceMap
@@ -827,7 +835,7 @@ internal class CrossfadeEngine(
                 // Runs before the clone's executor exists: this becomes its initial seek.
                 handoff.clone.position = positionMs
                 // The seam is continuous; the mask ramp would only dip it.
-                deck.mainGain.setNow(1f)
+                deck.mainGain.setNow(mainLevel)
                 result.skipped = null
                 result.frames = frames.size
                 result.bridgeMs = frames.size * frameMs
@@ -893,6 +901,9 @@ internal class CrossfadeEngine(
             val armed = deck.track
             deck.track = null
             protocol.armedHandoffId = null
+            // Commit consumed the queue slot; without this an internal abort (seek,
+            // incoming failure) leaves ARMED with nothing queued and JIT silent.
+            if (host.nextQueuedLocked() == null) protocol.reopenAfterLostArmLocked()
             subNorm.setNow(1f)
             deck.gen++
             deck.siphon.clear()

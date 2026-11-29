@@ -67,6 +67,18 @@ internal class AnalysisCoordinator(
         synchronized(host.lock) { retryQueued = false }
     }
 
+    /**
+     * Runs the scan for a clone [maybeRetryAnalysis] handed out. Only this releases
+     * the pending retry: an unrelated scan starting must not let a duplicate queue.
+     */
+    fun runRetry(clone: AudioTrack) {
+        try {
+            analyzeBlocking(clone)
+        } finally {
+            synchronized(host.lock) { retryQueued = false }
+        }
+    }
+
     fun destroy() = service.destroy()
 
     /**
@@ -239,8 +251,6 @@ internal class AnalysisCoordinator(
         includeSilence: Boolean = !cacheOnly,
         includeNormalization: Boolean = !cacheOnly,
     ) {
-        // Retries are full (non-cache-only) scans; once one starts, the next may be offered.
-        if (!cacheOnly) synchronized(host.lock) { retryQueued = false }
         val doSilence = settings.silenceSkipEnabled && includeSilence
         val doNorm = settings.normalizationEnabled && includeNormalization
         val doBpm = settings.bpmDetectionEnabled

@@ -258,6 +258,18 @@ data class TransitionRecipe(
         }
     }
 
+    /** Filter type of the sweep on [target]; recipes carry at most one per target. */
+    fun filterTypeOf(target: TrackTarget): FilterType? {
+        for (i in filterSweeps.indices) if (filterSweeps[i].target == target) return filterSweeps[i].type
+        return null
+    }
+
+    /** Q of the sweep on [target]; Butterworth when there is none. */
+    fun filterQOf(target: TrackTarget): Float {
+        for (i in filterSweeps.indices) if (filterSweeps[i].target == target) return filterSweeps[i].q
+        return 0.70710677f
+    }
+
     /** Gain of one EQ band of [target]; 1 before its first ramp, the last ramp's end value afterwards. */
     fun eqBandGainAt(target: TrackTarget, band: EqBand, currentSample: Long): Float {
         var active: ParamAutomation.EqBandRamp? = null

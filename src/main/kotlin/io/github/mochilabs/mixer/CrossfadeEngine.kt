@@ -33,6 +33,8 @@ internal interface CrossfadeHost {
     /** Decode-side position of the main chain, in samples. */
     val chainPosSamples: Long
     val slotRevision: Long
+    /** Send effects that keep ringing across the handoff to the incoming track. */
+    val effectBus: TransitionEffectBus
     /** Listener installed on the deck's player when it is first created. */
     val subListener: AudioEventListener
 
@@ -452,6 +454,7 @@ internal class CrossfadeEngine(
                 xfadeFadeEndSample = maxOf(startSample + 1, (plan.startMs + plan.overlapMs) * SAMPLE_RATE / 1000)
                 xfadeCurve = plan.curve
                 // Sub-track normalization gain: applied on top of the fade curve.
+                if (plan.recipe?.axes != null) host.effectBus.ensureAllocated()
                 activeRecipe = plan.recipe
                 plan.recipe?.let { TransitionMemory.global.record(host.guildId, it.strategy) }
                 subNorm.setNow(host.incomingNormGainLocked(next))
@@ -690,6 +693,8 @@ internal class CrossfadeEngine(
                         null
                     } else {
                         if (deck.track === handoff.source) deck.track = null
+                        // The wet tail follows the incoming track onto the main player.
+                        host.effectBus.setOwner(handoff.clone)
                         // A parallel announcement still talking over the music keeps its duck.
                         maskTarget = if (host.parallelOverlayActiveLocked) settings.duckLevel.coerceIn(0f, 1f) else 1f
                         host.setMaskingLocked(handoff.clone)
@@ -893,6 +898,7 @@ internal class CrossfadeEngine(
             )
             xfadeActive = false
             activeRecipe = null
+            host.effectBus.requestRelease()
             xfadeHandoffMs = -1L
             xfadeStartSample = -1L
             xfadeEndSample = -1L

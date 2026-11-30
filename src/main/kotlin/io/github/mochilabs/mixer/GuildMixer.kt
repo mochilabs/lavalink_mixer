@@ -39,6 +39,8 @@ class GuildMixer(
     private val settings = MixerSettings(config)
     private val deck = SubDeck(guildId, playerManager)
     private val lock = Any()
+    /** Transition send effects; they outlive any one filter chain, so the mixer owns them. */
+    val effectBus = TransitionEffectBus()
     /** Outer lock serializing main.play/main.stop across doHandoff, advanceNext, and override. Never acquired while holding [lock]. */
     private val playerMutationLock = Any()
     @Volatile var main: IPlayer? = null
@@ -313,6 +315,7 @@ class GuildMixer(
         override val destroyedLocked: Boolean get() = destroyed
         override val chainPosSamples: Long get() = chainPos.get()
         override val slotRevision: Long get() = this@GuildMixer.slotRevision
+        override val effectBus: TransitionEffectBus get() = this@GuildMixer.effectBus
         override val subListener: AudioEventListener get() = this@GuildMixer.subListener
 
         override fun nextQueuedLocked(): AudioTrack? = readyNextTrack ?: pendingNextTrack
@@ -522,6 +525,7 @@ class GuildMixer(
             if (currentMain != null && player !== currentMain) return
             if (endReason != AudioTrackEndReason.FINISHED && endReason != AudioTrackEndReason.LOAD_FAILED) {
                 if (endReason == AudioTrackEndReason.STOPPED || endReason == AudioTrackEndReason.CLEANUP) {
+                    effectBus.requestRelease()
                     synchronized(lock) {
                         if (!crossfade.xfadeActive && mainTrack() == null) {
                             protocol.playbackState = PlaybackState.IDLE
@@ -758,7 +762,7 @@ class GuildMixer(
         if (!feeder.claim(feederId)) {
             // Rival chain: snapshot only — mutating ramps/chainPos here would
             // double every fade and run the chain counter at 2x.
-            return Gains(deck.mainGain.current * mainNorm.current, deck.subGain.current * subNorm.current)
+            return currentGains()
         }
         val endOfChunk = chainPos.addAndGet(samples.toLong())
         // Lock-free on purpose: this runs on the voice thread for every ~20ms
@@ -773,8 +777,18 @@ class GuildMixer(
         }
         mainNorm.advance(samples)
         subNorm.advance(samples)
-        return Gains(deck.mainGain.current * mainNorm.current, deck.subGain.current * subNorm.current)
+        return currentGains()
     }
+
+    /** Fader and normalization stay separate because the automix chain places the effect send between them. */
+    private fun currentGains(): Gains = Gains(
+        main = deck.mainGain.current * mainNorm.current,
+        sub = deck.subGain.current * subNorm.current,
+        mainFader = deck.mainGain.current,
+        mainNorm = mainNorm.current,
+        subFader = deck.subGain.current,
+        subNorm = subNorm.current,
+    )
 
     fun takeSub(samples: Int, channels: Int, out: Array<FloatArray>): Int =
         crossfade.takeSub(samples, channels, out)
@@ -993,6 +1007,7 @@ class GuildMixer(
         val pos = safePosition(track)
         if (pos < lastPosition - 1500) {
             // User seeked backwards: any armed overlap is stale.
+            effectBus.requestRelease()
             tailCutter.reset()
             feeder.resetHeartbeatLocked(pos)
             syncChainPos(pos)
@@ -1000,6 +1015,7 @@ class GuildMixer(
         } else if (pos > lastPosition + 2500 && pos * SAMPLE_RATE / 1000 > chainPos.get() + SAMPLE_RATE) {
             // Forward seek (e.g. fresh session restore seeking to saved position):
             // re-base chainPos if track.position jumped ahead of the decoded chain.
+            effectBus.requestRelease()
             tailCutter.reset()
             feeder.resetHeartbeatLocked(pos)
             syncChainPos(pos)
@@ -1312,6 +1328,7 @@ class GuildMixer(
         val (sub, parallels) = synchronized(lock) {
             if (destroyed || !condition()) return false
             destroyed = true
+            effectBus.requestRelease()
             pendingNextTrack = null
             readyNextTrack = null
             protocol.clearArmedLocked()

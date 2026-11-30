@@ -237,7 +237,17 @@ object AdaptiveTransitionPlanner {
     }
 
     /** Equal-power crossfade at native tempo over the requested window. */
-    private fun plainCrossfade(requestedCrossfadeMs: Long, contentEndMs: Long, reason: String): TransitionRecipe {
+    /**
+     * Timed fade over the end of the outgoing track with no beat analysis: the window automix uses when
+     * the incoming track cannot be analyzed ([incomingStartSample] is the offset into it, if any).
+     */
+    internal fun windowCrossfade(
+        requestedCrossfadeMs: Long, contentEndMs: Long, reason: String, incomingStartSample: Long = 0L,
+    ): TransitionRecipe = plainCrossfade(requestedCrossfadeMs, contentEndMs, reason, incomingStartSample)
+
+    private fun plainCrossfade(
+        requestedCrossfadeMs: Long, contentEndMs: Long, reason: String, incomingStartSample: Long = 0L,
+    ): TransitionRecipe {
         val totalSamples = minOf(requestedCrossfadeMs, contentEndMs) * SAMPLE_RATE / 1000L
         return TransitionRecipe(
             strategy = TransitionStrategy.ABSOLUTE_FALLBACK,
@@ -247,6 +257,7 @@ object AdaptiveTransitionPlanner {
                 targetBpm = 0f,
                 startSample = (contentEndMs - totalSamples * 1000L / SAMPLE_RATE).coerceAtLeast(0L) * SAMPLE_RATE / 1000L,
                 handoffSample = contentEndMs * SAMPLE_RATE / 1000L,
+                incomingStartSample = incomingStartSample,
             ),
             automations = listOf(
                 ParamAutomation.VolumeRamp(TrackTarget.OUTGOING, 0L, totalSamples, 1.0f, 0.0f, RampCurve.EQUAL_POWER),
@@ -325,6 +336,7 @@ object AdaptiveTransitionPlanner {
                 recoverySamples = recoverySamples,
             ),
             automations = automations,
+            fadeSamples = fadeSamples,
         )
     }
 
@@ -450,6 +462,7 @@ object AdaptiveTransitionPlanner {
                 ParamAutomation.VolumeRamp(TrackTarget.INCOMING, 0L, fadeSamples, 0.0f, 1.0f, RampCurve.EQUAL_POWER),
             ),
             reason = reason,
+            fadeSamples = fadeSamples,
         )
     }
 

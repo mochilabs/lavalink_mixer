@@ -36,8 +36,7 @@ class DeferredAnalysisTest {
         val silentFile = toneFile("mixer-bpm-deferred-silent", 0.0, 8)
         val tasks = ArrayDeque<Runnable>()
         val mixer = GuildMixer(32L, manager, MixerConfig().apply {
-            bpmDetectionEnabled = true
-            beatmatchEnabled = true
+            crossfadeMode = CrossfadeMode.AUTOMIX
             bpmScanMs = 5000
         }, Executor { tasks.addLast(it) })
         try {
@@ -78,7 +77,7 @@ class DeferredAnalysisTest {
         val nextFile = toneFile("mixer-warm-next", 660.0, 6)
         val tasks = ArrayDeque<Runnable>()
         val mixer = GuildMixer(35L, manager, MixerConfig().apply {
-            bpmDetectionEnabled = true
+            crossfadeMode = CrossfadeMode.AUTOMIX
             bpmScanMs = 5000
             silenceSkipEnabled = true
             silenceHeadScanMs = 1500
@@ -111,7 +110,7 @@ class DeferredAnalysisTest {
         val nextFile = toneFile("mixer-baseline-next", 660.0, 6)
         val tasks = ArrayDeque<Runnable>()
         val mixer = GuildMixer(36L, manager, MixerConfig().apply {
-            bpmDetectionEnabled = true
+            crossfadeMode = CrossfadeMode.AUTOMIX
             bpmScanMs = 5000
         }, Executor { tasks.addLast(it) })
         try {

@@ -54,8 +54,7 @@ class BeatMatchOutputTest {
             crossfadeEnabled = true
             fadeInMs = 0
             maskMs = 0
-            bpmDetectionEnabled = true
-            beatmatchEnabled = true
+            crossfadeMode = CrossfadeMode.AUTOMIX
             maxTempoChange = 0.06f
         }
         // Known source grids keep this test independent of the BPM estimator.

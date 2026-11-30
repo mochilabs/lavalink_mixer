@@ -9,6 +9,7 @@ import com.sedmelluq.discord.lavaplayer.track.playback.ImmutableAudioFrame
 import dev.arbjerg.lavalink.api.IPlayer
 import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
 import org.slf4j.LoggerFactory
 import java.util.concurrent.atomic.AtomicLong
 
@@ -456,7 +457,10 @@ internal class CrossfadeEngine(
                 // Sub-track normalization gain: applied on top of the fade curve.
                 if (plan.recipe?.axes != null) host.effectBus.ensureAllocated()
                 activeRecipe = plan.recipe
-                plan.recipe?.let { TransitionMemory.global.record(host.guildId, it.strategy) }
+                plan.recipe?.let {
+                    TransitionMemory.global.record(host.guildId, it.strategy)
+                    it.axes?.let { axes -> TransitionMemory.global.recordAxes(host.guildId, axes) }
+                }
                 subNorm.setNow(host.incomingNormGainLocked(next))
                 if (startSample > plan.startMs * SAMPLE_RATE / 1000) {
                     log.debug(
@@ -517,14 +521,19 @@ internal class CrossfadeEngine(
         } else "strategy=$recipeStrategy rateRatio=1.0"
         // A filter-sweep recipe keeps its own linear ramps, so report what the recipe runs.
         val curveLog = "curve=${(plan.recipe?.volumeRamps?.firstOrNull()?.curve ?: plan.curve).wireName}"
+        val shownAxes = plan.recipe?.let { it.axes ?: it.reportedAxes }
+        val modeLog = if (shownAxes == null) "mode=simple" else {
+            "mode=automix axes=${shownAxes.describe()}" +
+                (plan.axesNote?.let { " axesReason={${it.reason}} axesScore=${"%.2f".format(java.util.Locale.ROOT, it.score)}" } ?: "")
+        }
         log.info(
-            "crossfade guild={} from='{}' to='{}' beatMatched={} reason={} durationMs={} lateMs={} {} {} {}",
+            "crossfade guild={} from='{}' to='{}' beatMatched={} reason={} durationMs={} lateMs={} {} {} {} {}",
             host.guildId, expected.outgoing?.let { titleOf(it) }?.replace('\n', ' ')?.replace('\r', ' '),
             titleOf(next).replace('\n', ' ').replace('\r', ' '), started.beatMatched,
             started.fallbackReason ?: plan.reason ?: "none",
             (plan.handoffMs * SAMPLE_RATE / 1000 - started.startSample) * 1000 / SAMPLE_RATE,
             (started.startSample - plan.startMs * SAMPLE_RATE / 1000) * 1000 / SAMPLE_RATE,
-            beatmatchLog, curveLog, analysisLog,
+            beatmatchLog, curveLog, analysisLog, modeLog,
         )
         val mainPosMs = host.playingTrack?.let { host.safePosition(it) } ?: 0L
         host.notifyMixerEvent("overlapStart") {
@@ -534,6 +543,19 @@ internal class CrossfadeEngine(
             put("handoffInMs", (plan.handoffMs - mainPosMs).coerceAtLeast(0L))
             put("incomingStartMs", incomingStartPosition)
             put("beatMatched", xfadeBeatMatched)
+            put("mode", if (shownAxes == null) "simple" else "automix")
+            if (shownAxes != null) {
+                putJsonObject("axes") {
+                    put("volume", shownAxes.volume.wireName)
+                    put("eq", shownAxes.eq.wireName)
+                    put("filter", shownAxes.filter.wireName)
+                    put("effect", shownAxes.effect.wireName)
+                }
+                plan.axesNote?.let {
+                    put("axesReason", it.reason)
+                    put("axesScore", it.score)
+                }
+            }
             if (xfadeBeatMatched) {
                 put("fadeBeats", plan.fadeBeats)
                 put("targetBpm", plan.targetBpm)

@@ -78,9 +78,8 @@ class BeatMatchIntegrationTest {
                 fadeInMs = 0
                 maskMs = 0
                 silenceSkipEnabled = false
-                bpmDetectionEnabled = true
+                crossfadeMode = CrossfadeMode.AUTOMIX
                 bpmScanMs = 8000
-                beatmatchEnabled = true
                 maxTempoChange = 0.06f
             }
             val mixer = GuildMixer(101L, manager, config, java.util.concurrent.Executor { it.run() })
@@ -171,9 +170,8 @@ class BeatMatchIntegrationTest {
                 fadeInMs = 0
                 maskMs = 0
                 silenceSkipEnabled = false
-                bpmDetectionEnabled = true
+                crossfadeMode = CrossfadeMode.AUTOMIX
                 bpmScanMs = 8000
-                beatmatchEnabled = true
                 maxTempoChange = 0.06f
             }
             val mixer = GuildMixer(102L, manager, config, java.util.concurrent.Executor { it.run() })

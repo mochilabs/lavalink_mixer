@@ -39,9 +39,11 @@ class MixerConfig {
     /** Sustained realtime silence before an early cut (streams demand max(this, 3000)). */
     var tailConfirmMs: Long = 1000
 
-    // Tempo (BPM) detection is opt-in: each preloaded track is decoded once
-    // more for onset analysis, which costs CPU/bandwidth.
-    var bpmDetectionEnabled: Boolean = false
+    /**
+     * `simple` fades with the configured curve. `automix` also analyzes tempo, key, and energy of each
+     * track (one extra decode per preloaded track) and shapes every transition from them.
+     */
+    var crossfadeMode: CrossfadeMode = CrossfadeMode.SIMPLE
     /** Head window (ms) decoded for tempo analysis; 30s spans ~15-60 beats across 60-200 BPM. */
     var bpmScanMs: Long = 30000
 
@@ -49,8 +51,7 @@ class MixerConfig {
     var keyDetectionEnabled: Boolean = false
     var keyScanMs: Long = 30000
 
-    // Beat-matched crossfading (aligns beat grids of outgoing and incoming tracks)
-    var beatmatchEnabled: Boolean = false
+    // Beat matching inside automix (aligns beat grids of outgoing and incoming tracks)
     var maxTempoChange: Float = 0.08f
     var beatmatchMinConfidence: Float = 0.30f
 

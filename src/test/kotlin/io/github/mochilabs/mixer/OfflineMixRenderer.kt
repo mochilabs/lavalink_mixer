@@ -90,8 +90,7 @@ object OfflineMixRenderer {
             crossfadeEnabled = true
             fadeInMs = 0
             maskMs = 0
-            bpmDetectionEnabled = true
-            beatmatchEnabled = (gridA != null && gridB != null)
+            crossfadeMode = if (gridA != null && gridB != null) CrossfadeMode.AUTOMIX else CrossfadeMode.SIMPLE
         }
 
         val mixer = GuildMixer(8888L, manager, config, Executor { })

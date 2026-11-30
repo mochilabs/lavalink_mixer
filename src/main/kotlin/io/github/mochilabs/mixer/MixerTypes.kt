@@ -17,6 +17,19 @@ data class Gains(
     val subNorm: Float = 1f,
 )
 
+/**
+ * How a crossfade is built. [SIMPLE] is a plain timed fade; [AUTOMIX] reads tempo, key, and
+ * energy of both tracks, beat-matches when it can, and picks volume/EQ/filter/effect modes per pair.
+ */
+enum class CrossfadeMode(val wireName: String) {
+    SIMPLE("simple"),
+    AUTOMIX("automix");
+
+    companion object {
+        fun fromWire(raw: String): CrossfadeMode? = entries.firstOrNull { it.wireName.equals(raw, ignoreCase = true) }
+    }
+}
+
 enum class PlaybackState { IDLE, PLAYING, ARMED, NO_NEXT }
 
 /**

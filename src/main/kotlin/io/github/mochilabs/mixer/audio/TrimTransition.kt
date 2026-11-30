@@ -20,7 +20,12 @@ data class CrossfadePlan(
     val recipe: TransitionRecipe? = null,
     /** Guild fade curve frozen at planning, so a settings change can't reshape a running fade. The recipe-less gain path uses it directly. */
     val curve: RampCurve = RampCurve.EQUAL_POWER,
+    /** Why automix chose the recipe's axes, for logs and the overlapStart event; null outside automix. */
+    val axesNote: AxesNote? = null,
 )
+
+/** Explanation and score of an automix axis choice. */
+data class AxesNote(val reason: String, val score: Float)
 
 /** Timing rules for silence-trimmed transitions. */
 object TrimTransition {

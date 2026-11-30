@@ -24,11 +24,13 @@ internal class MixerSettings(config: MixerConfig) {
     @Volatile var silenceHeadScanMs: Long = config.silenceHeadScanMs
     @Volatile var silenceTailScanMs: Long = config.silenceTailScanMs
     @Volatile var tailConfirmMs: Long = config.tailConfirmMs
-    @Volatile var bpmDetectionEnabled: Boolean = config.bpmDetectionEnabled
+    @Volatile var crossfadeMode: CrossfadeMode = config.crossfadeMode
     @Volatile var bpmScanMs: Long = config.bpmScanMs.coerceIn(5000, 60000)
     @Volatile var keyDetectionEnabled: Boolean = config.keyDetectionEnabled
     @Volatile var keyScanMs: Long = config.keyScanMs.coerceIn(5000, 60000)
-    @Volatile var beatmatchEnabled: Boolean = config.beatmatchEnabled
     @Volatile var maxTempoChange: Float = config.maxTempoChange.coerceIn(0f, 0.12f)
     @Volatile var beatmatchMinConfidence: Float = config.beatmatchMinConfidence.coerceIn(0f, 1f)
+
+    /** Automix runs only while crossfading is on; it needs tempo analysis, so the scan follows it. */
+    val automixActive: Boolean get() = crossfadeEnabled && crossfadeMode == CrossfadeMode.AUTOMIX
 }

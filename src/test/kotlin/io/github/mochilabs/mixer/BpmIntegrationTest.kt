@@ -31,7 +31,7 @@ class BpmIntegrationTest {
         val manager = manager()
         val file = clickFile("mixer-cache-only", 124.0, 6)
         val mixer = GuildMixer(44L, manager, MixerConfig().apply {
-            bpmDetectionEnabled = true
+            crossfadeMode = CrossfadeMode.AUTOMIX
             normalizationEnabled = true
             silenceSkipEnabled = true
             bpmScanMs = 5000
@@ -59,7 +59,7 @@ class BpmIntegrationTest {
         val file = clickFile("mixer-bpm", 120.0, 8)
         try {
             val mixer = GuildMixer(41L, manager, MixerConfig().apply {
-                bpmDetectionEnabled = true
+                crossfadeMode = CrossfadeMode.AUTOMIX
                 bpmScanMs = 8000
             }, java.util.concurrent.Executor { it.run() })
             val track = loadTrack(manager, file)
@@ -93,16 +93,17 @@ class BpmIntegrationTest {
     }
 
     @Test
-    fun `updateBpm toggles detection and scan window`() {
+    fun `tempo analysis follows automix mode and crossfade`() {
         val manager = manager()
         val mixer = GuildMixer(43L, manager, MixerConfig(), java.util.concurrent.Executor { it.run() })
-        mixer.updateBpm(true, 60000)
-        assertTrue(mixer.bpmDetectionEnabled)
-        assertEquals(60000L, mixer.bpmScanMs)
-        mixer.updateBpm(true, 1) // below clamp floor
-        assertEquals(5000L, mixer.bpmScanMs)
-        mixer.updateBpm(false)
-        assertTrue(!mixer.bpmDetectionEnabled)
+        assertTrue(!mixer.automixActive)
+        mixer.crossfadeMode = CrossfadeMode.AUTOMIX
+        assertTrue(mixer.automixActive)
+        mixer.crossfadeEnabled = false
+        assertTrue(!mixer.automixActive, "automix needs crossfading on")
+        mixer.crossfadeEnabled = true
+        mixer.crossfadeMode = CrossfadeMode.SIMPLE
+        assertTrue(!mixer.automixActive)
         mixer.destroy()
     }
     @Test
@@ -110,7 +111,7 @@ class BpmIntegrationTest {
         val manager = manager()
         val file = introThenBeatFile("mixer-smart-retry", introSec = 6, bpm = 120.0, totalSec = 20)
         val mixer = GuildMixer(45L, manager, MixerConfig().apply {
-            bpmDetectionEnabled = true
+            crossfadeMode = CrossfadeMode.AUTOMIX
             bpmScanMs = 5000
         }, java.util.concurrent.Executor { it.run() })
         try {
@@ -169,7 +170,7 @@ class BpmIntegrationTest {
         val file = introThenBeatFile("mixer-trimmed-cache", introSec = 0, bpm = 120.0,
             totalSec = 50, contentEndSec = 28, sourceRate = 44100)
         val mixer = GuildMixer(47L, manager, MixerConfig().apply {
-            bpmDetectionEnabled = true
+            crossfadeMode = CrossfadeMode.AUTOMIX
             bpmScanMs = 12000
             silenceSkipEnabled = true
             silenceThresholdDb = -50f

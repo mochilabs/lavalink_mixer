@@ -39,6 +39,8 @@ class GuildMixer(
     private val settings = MixerSettings(config)
     private val deck = SubDeck(guildId, playerManager)
     private val lock = Any()
+    /** One automix axis choice per track pair, reused across polls. Guarded by [lock]. */
+    private val axisCache = AxisSelectionCache()
     /** Transition send effects; they outlive any one filter chain, so the mixer owns them. */
     val effectBus = TransitionEffectBus()
     /** Outer lock serializing main.play/main.stop across doHandoff, advanceNext, and override. Never acquired while holding [lock]. */
@@ -90,30 +92,6 @@ class GuildMixer(
         needsBaselineTrack?.let { scheduleBaselineAnalysis(it) }
     }
 
-    fun updateBpm(
-        enabled: Boolean,
-        scanMs: Long? = null,
-        beatmatchEnabled: Boolean? = null,
-        maxTempoChange: Float? = null,
-        minConfidence: Float? = null,
-    ) {
-        synchronized(lock) {
-            bpmDetectionEnabled = enabled
-            scanMs?.let { bpmScanMs = it.coerceIn(5000, 60000) }
-            beatmatchEnabled?.let { this.beatmatchEnabled = it }
-            maxTempoChange?.let { this.maxTempoChange = it.coerceIn(0f, 0.12f) }
-            minConfidence?.let { this.beatmatchMinConfidence = it.coerceIn(0f, 1f) }
-        }
-    }
-
-    fun updateBeatmatch(enabled: Boolean, maxTempoChange: Float? = null, minConfidence: Float? = null) {
-        synchronized(lock) {
-            beatmatchEnabled = enabled
-            maxTempoChange?.let { this.maxTempoChange = it.coerceIn(0f, 0.12f) }
-            minConfidence?.let { this.beatmatchMinConfidence = it.coerceIn(0f, 1f) }
-        }
-    }
-
     fun updateKey(enabled: Boolean, scanMs: Long? = null) {
         val playing = synchronized(lock) {
             keyDetectionEnabled = enabled
@@ -158,12 +136,12 @@ class GuildMixer(
     var tailConfirmMs: Long by settings::tailConfirmMs
     /** Set by poll(): realtime tail watch armed (cheap per-chunk check reads this). */
     @Volatile var tailWatch: Boolean = config.silenceSkipEnabled
-    /** Tempo (BPM) detection is opt-in; each preloaded track decodes one head window for onset analysis. */
-    var bpmDetectionEnabled: Boolean by settings::bpmDetectionEnabled
+    var crossfadeMode: CrossfadeMode by settings::crossfadeMode
+    /** Automix needs tempo analysis, so each preloaded track decodes one extra window while it is on. */
+    val automixActive: Boolean get() = settings.automixActive
     var bpmScanMs: Long by settings::bpmScanMs
     var keyDetectionEnabled: Boolean by settings::keyDetectionEnabled
     var keyScanMs: Long by settings::keyScanMs
-    var beatmatchEnabled: Boolean by settings::beatmatchEnabled
     var maxTempoChange: Float by settings::maxTempoChange
     var beatmatchMinConfidence: Float by settings::beatmatchMinConfidence
 
@@ -176,7 +154,7 @@ class GuildMixer(
         override val mainPlayer: IPlayer? get() = main
         override val playingTrack: AudioTrack? get() = mainTrack()
         override val crossfadeMs: Long get() = this@GuildMixer.crossfadeMs
-        override val prefetchLeadMs: Long get() = if (bpmDetectionEnabled && beatmatchEnabled) {
+        override val prefetchLeadMs: Long get() = if (automixActive) {
             (bpmScanMs * 2 + 7000L).coerceAtMost(120_000L)
         } else 7000L
         override val isXfadeActive: Boolean get() = crossfade.xfadeActive
@@ -478,7 +456,7 @@ class GuildMixer(
             } else false
             // Unify main-track loudness baseline and head/tail preanalysis into a single
             // open when BPM, key, or silence detection is also enabled.
-            val scheduledPreanalysis = if (bpmDetectionEnabled || keyDetectionEnabled || silenceSkipEnabled) {
+            val scheduledPreanalysis = if (automixActive || keyDetectionEnabled || silenceSkipEnabled) {
                 val clone = runCatching { track.makeClone() }.getOrNull()
                 if (clone != null) {
                     requestPreanalysis(clone, includeNormalization = needsBaselineAnalysis)
@@ -1133,60 +1111,91 @@ class GuildMixer(
             transitionStatus = TransitionStatus("preserve", "crossfade_unavailable")
             return null
         }
-        if (!beatmatchEnabled || !bpmDetectionEnabled || incomingTrack == null || !incomingTrack.isSeekable) {
-            val reason = when {
-                !beatmatchEnabled -> "beatmatch_disabled"
-                !bpmDetectionEnabled -> "bpm_disabled"
-                incomingTrack == null -> "missing_incoming_track"
-                else -> "incoming_unseekable"
-            }
-            transitionStatus = TransitionStatus("crossfade", reason)
+        if (crossfadeMode != CrossfadeMode.AUTOMIX) {
+            transitionStatus = TransitionStatus("crossfade", "simple_mode")
             return TrimTransition.crossfade(contentEndMs, crossfadeMs)?.copy(
-                beatMatched = false, fallbackReason = reason, curve = crossfadeCurve,
+                beatMatched = false, fallbackReason = "simple_mode", curve = crossfadeCurve,
             )
         }
+        return planAutomixLocked(outgoingTrack, incomingTrack, contentEndMs)
+    }
+
+    /**
+     * Automix: the adaptive planner (or a plain window when the incoming track cannot be analyzed)
+     * decides window, tempo sync, and handoff; the axis selector then picks volume/EQ/filter/effect
+     * modes from tempo, key, and energy, and [AutomixRecipeBuilder] turns them into automations.
+     */
+    private fun planAutomixLocked(outgoingTrack: AudioTrack, incomingTrack: AudioTrack?, contentEndMs: Long): CrossfadePlan? {
         val outId = idOf(outgoingTrack)
-        val inId = idOf(incomingTrack)
+        val inId = incomingTrack?.let { idOf(it) }
         val outGrid = outId?.let { AnalysisCaches.bpmTail[it] ?: AnalysisCaches.bpmHead[it] }
         val inGrid = inId?.let { AnalysisCaches.bpmHead[it] }
+        val outFeatures = outId?.let { AnalysisCaches.featuresTail[it] }
         val inFeatures = inId?.let { AnalysisCaches.featuresHead[it] }
-        if (protocol.armedStartPositionMs > 0L &&
-            (inFeatures == null || protocol.armedStartPositionMs >= inFeatures.windowEndMs - 500L)
-        ) {
-            transitionStatus = TransitionStatus("crossfade", "incoming_start_outside_analysis")
-            return TrimTransition.crossfade(contentEndMs, crossfadeMs)?.copy(
-                beatMatched = false,
-                fallbackReason = "incoming_start_outside_analysis",
-                incomingStartMs = protocol.armedStartPositionMs,
-                curve = crossfadeCurve,
+        val windowReason = when {
+            incomingTrack == null -> "missing_incoming_track"
+            !incomingTrack.isSeekable -> "incoming_unseekable"
+            protocol.armedStartPositionMs > 0L &&
+                (inFeatures == null || protocol.armedStartPositionMs >= inFeatures.windowEndMs - 500L) ->
+                "incoming_start_outside_analysis"
+            else -> null
+        }
+        val base = if (windowReason != null) {
+            AdaptiveTransitionPlanner.windowCrossfade(
+                crossfadeMs, contentEndMs, windowReason,
+                incomingStartSample = protocol.armedStartPositionMs * SAMPLE_RATE / 1000L,
+            )
+        } else {
+            val inLead = maxOf(
+                if (silenceSkipEnabled) leadForLocked(incomingTrack!!) else 0L,
+                inFeatures?.leadingSilenceMs ?: 0L,
+                protocol.armedStartPositionMs,
+            )
+            val inDuration = try { incomingTrack!!.duration } catch (e: Exception) { -1L }
+            AdaptiveTransitionPlanner.plan(
+                outgoingGridTail = outGrid,
+                incomingGridHead = inGrid,
+                outgoingFeaturesTail = outFeatures,
+                incomingFeaturesHead = inFeatures,
+                requestedCrossfadeMs = crossfadeMs,
+                contentEndMs = contentEndMs,
+                incomingLeadMs = inLead,
+                incomingDurationMs = inDuration,
+                maxTempoChange = maxTempoChange,
+                minConfidence = beatmatchMinConfidence,
+                preserveContext = protocol.preserveTransition,
+                guildId = guildId,
+                memory = TransitionMemory.global,
+                trackPairSeed = 31 * (outId?.hashCode() ?: 0) + (inId?.hashCode() ?: 0),
             )
         }
-        val inLead = maxOf(
-            if (silenceSkipEnabled) leadForLocked(incomingTrack) else 0L,
-            inFeatures?.leadingSilenceMs ?: 0L,
-            protocol.armedStartPositionMs,
-        )
-        val inDuration = try { incomingTrack.duration } catch (e: Exception) { -1L }
-        val recipe = AdaptiveTransitionPlanner.plan(
-            outgoingGridTail = outGrid,
-            incomingGridHead = inGrid,
-            outgoingFeaturesTail = outId?.let { AnalysisCaches.featuresTail[it] },
-            incomingFeaturesHead = inFeatures,
-            requestedCrossfadeMs = crossfadeMs,
-            contentEndMs = contentEndMs,
-            incomingLeadMs = inLead,
-            incomingDurationMs = inDuration,
-            maxTempoChange = maxTempoChange,
-            minConfidence = beatmatchMinConfidence,
-            preserveContext = protocol.preserveTransition,
-            guildId = guildId,
-            memory = TransitionMemory.global,
-            trackPairSeed = 31 * (outId?.hashCode() ?: 0) + (inId?.hashCode() ?: 0),
-        ).withFadeCurve(crossfadeCurve)
+        var note: AxesNote? = null
+        val recipe = when {
+            base.totalSamples <= 0L -> base
+            base.strategy == TransitionStrategy.DOWNBEAT_CUT ->
+                // A 10 ms cut on a bar line has no room for axes: keep the planner's recipe and report what it does.
+                base.withFadeCurve(crossfadeCurve).copy(
+                    reportedAxes = ResolvedAxes(VolumeMode.FADE_IN_CUT_OUT, EqMode.QUICK_BASS_CUT, FilterMode.NONE, EffectMode.NONE),
+                )
+            else -> {
+                val fadeMs = base.fadeSamples * 1000L / SAMPLE_RATE
+                val ctx = SelectorInputs(fadeMs, base.strategy, outGrid, inGrid, outFeatures, inFeatures)
+                val seed = 31 * (outId?.hashCode() ?: 0) + (inId?.hashCode() ?: 0)
+                val history = TransitionMemory.global.historyAxes(guildId)
+                val selection = if (incomingTrack != null) {
+                    axisCache.getOrSelectLocked(AxisSelectionCache.Key(outgoingTrack, incomingTrack, protocol.advanceSeq.get()), ctx, history, seed)
+                } else {
+                    AutomixAxisSelector.select(ctx, history, seed)
+                }
+                note = AxesNote(selection.reason, selection.score)
+                val swapHint = base.bassCuts.firstOrNull { it.target == TrackTarget.OUTGOING && it.muteLow }?.atSample
+                AutomixRecipeBuilder.build(base, base.fadeSamples, selection.axes, swapHint, outGrid?.periodSamples)
+            }
+        }
         transitionStatus = TransitionStatus(AdaptiveTransitionPlanner.legacyKind(recipe.strategy), recipe.reason)
         return AdaptiveTransitionPlanner.toCrossfadePlan(recipe, contentEndMs)?.copy(
             transitionKind = transitionStatus.kind, reason = transitionStatus.reason, recipe = recipe,
-            curve = crossfadeCurve,
+            curve = crossfadeCurve, axesNote = note,
         )
     }
 
@@ -1230,6 +1239,16 @@ class GuildMixer(
     fun isOverlayActive(): Boolean = overlays.overlayActive
     fun currentOverlayChannel(): AnnounceChannel = overlays.sequentialChannel
     fun isXfadeActive(): Boolean = synchronized(lock) { crossfade.xfadeActive }
+
+    /** Axes of the automix transition running now, or null (idle, or a simple fade). */
+    data class CurrentTransition(val mode: String, val axes: ResolvedAxes)
+
+    fun currentTransition(): CurrentTransition? {
+        if (!crossfade.xfadeActive) return null
+        val recipe = crossfade.activeRecipe ?: return null
+        val axes = recipe.axes ?: recipe.reportedAxes ?: return null
+        return CurrentTransition(CrossfadeMode.AUTOMIX.wireName, axes)
+    }
     fun isSubBusy(): Boolean = synchronized(lock) { overlays.overlayActive || crossfade.xfadeActive || crossfade.overlapPreparation != null || analysis.activeLocked || overlays.hasParallelLocked }
 
     // ---- announcements and overlays ----
@@ -1328,6 +1347,7 @@ class GuildMixer(
         val (sub, parallels) = synchronized(lock) {
             if (destroyed || !condition()) return false
             destroyed = true
+            axisCache.clearLocked()
             effectBus.requestRelease()
             pendingNextTrack = null
             readyNextTrack = null
@@ -1509,7 +1529,7 @@ class GuildMixer(
     }
 
     fun currentTempo(): CurrentTempo? = synchronized(lock) {
-        if (!bpmDetectionEnabled) return null
+        if (!automixActive) return null
         val track = mainTrack() ?: return null
         val id = idOf(track) ?: return null
         val bpm = AnalysisCaches.bpmHead[id]?.bpm ?: AnalysisCaches.bpmTail[id]?.bpm ?: AnalysisCaches.bpm[id]?.bpm ?: return null
@@ -1519,14 +1539,14 @@ class GuildMixer(
 
     /** Cached tempo of the queued next track; null while detection is pending or disabled. */
     fun peekNextBpm(): BpmDetector.BpmResult? = synchronized(lock) {
-        if (!bpmDetectionEnabled) return null
+        if (!automixActive) return null
         val next = readyNextTrack ?: pendingNextTrack ?: return null
         val id = idOf(next) ?: return null
         AnalysisCaches.bpm[id]
     }
 
     fun peekNextBeatGrid(): ExtendedBeatGrid? = synchronized(lock) {
-        if (!bpmDetectionEnabled) return null
+        if (!automixActive) return null
         val next = readyNextTrack ?: pendingNextTrack ?: return null
         val id = idOf(next) ?: return null
         AnalysisCaches.bpmHead[id]

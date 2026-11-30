@@ -193,7 +193,7 @@ class SinglePassAnalysisTest {
         val mixer = GuildMixer(904L, manager, MixerConfig().apply {
             normalizationEnabled = true
             silenceSkipEnabled = true
-            bpmDetectionEnabled = true
+            crossfadeMode = CrossfadeMode.AUTOMIX
             keyDetectionEnabled = true
             bpmScanMs = 8_000
             keyScanMs = 8_000
@@ -228,7 +228,7 @@ class SinglePassAnalysisTest {
         val mixer = GuildMixer(905L, manager, MixerConfig().apply {
             normalizationEnabled = true
             silenceSkipEnabled = true
-            bpmDetectionEnabled = true
+            crossfadeMode = CrossfadeMode.AUTOMIX
             keyDetectionEnabled = true
             bpmScanMs = 6_000
             keyScanMs = 6_000
@@ -314,7 +314,7 @@ class SinglePassAnalysisTest {
         val mixer = GuildMixer(907L, manager, MixerConfig().apply {
             normalizationEnabled = true
             silenceSkipEnabled = true
-            bpmDetectionEnabled = true
+            crossfadeMode = CrossfadeMode.AUTOMIX
             keyDetectionEnabled = true
             bpmScanMs = 6_000
             keyScanMs = 6_000

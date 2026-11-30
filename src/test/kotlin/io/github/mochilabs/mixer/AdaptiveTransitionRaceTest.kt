@@ -41,8 +41,7 @@ class AdaptiveTransitionRaceTest {
     private class Fixture(silence: Boolean = false) : AutoCloseable {
         val manager = DefaultAudioPlayerManager()
         val mixer = GuildMixer(92929, manager, MixerConfig().apply {
-            bpmDetectionEnabled = true
-            beatmatchEnabled = true
+            crossfadeMode = CrossfadeMode.AUTOMIX
             crossfadeEnabled = true
             crossfadeMs = 5000
             silenceSkipEnabled = silence

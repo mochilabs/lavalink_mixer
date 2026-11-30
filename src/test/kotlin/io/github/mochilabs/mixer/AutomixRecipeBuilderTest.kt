@@ -1,0 +1,274 @@
+package io.github.mochilabs.mixer
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class AutomixRecipeBuilderTest {
+    private val f = 240_000L // 5 s
+    private val total = f + 24_000L
+    private val progress = floatArrayOf(0f, 0.25f, 0.5f, 0.75f, 1f)
+
+    private val base = TransitionRecipe(
+        strategy = TransitionStrategy.BEATMATCHED_BLEND,
+        totalSamples = total,
+        sync = BeatSyncConfig(enabled = true, targetBpm = 120f, handoffSample = total),
+        reason = "beat_matched",
+    )
+
+    private fun build(axes: ResolvedAxes, hint: Long? = null, beat: Double? = 24_000.0) =
+        AutomixRecipeBuilder.build(base, f, axes, hint, beat)
+
+    private fun allAxes(): List<ResolvedAxes> = buildList {
+        for (v in VolumeMode.entries) for (e in EqMode.entries) for (fi in FilterMode.entries) for (x in EffectMode.entries) {
+            add(ResolvedAxes(v, e, fi, x))
+        }
+    }
+
+    private fun axes(
+        v: VolumeMode = VolumeMode.SMOOTH_CROSSFADE, e: EqMode = EqMode.CENTER_BASS_SWAP,
+        fi: FilterMode = FilterMode.NONE, x: EffectMode = EffectMode.NONE,
+    ) = ResolvedAxes(v, e, fi, x)
+
+    @Test
+    fun `every axis combination builds a bounded finite recipe`() {
+        for (a in allAxes()) {
+            val r = build(a)
+            assertEquals(f, r.fadeSamples, a.describe())
+            assertEquals(a, r.axes)
+            assertEquals(base.strategy, r.strategy)
+            assertEquals(base.sync, r.sync)
+            assertEquals(total, r.totalSamples)
+            for (auto in r.automations) {
+                when (auto) {
+                    is ParamAutomation.VolumeRamp -> assertBounds(a, auto.startSample, auto.endSample)
+                    is ParamAutomation.EqBandRamp -> assertBounds(a, auto.startSample, auto.endSample)
+                    is ParamAutomation.EffectSend -> assertBounds(a, auto.startSample, auto.endSample)
+                    is ParamAutomation.FilterCutoff -> {
+                        assertBounds(a, auto.startSample, auto.endSample)
+                        assertTrue(auto.startHz in 20f..20_000f && auto.endHz in 20f..20_000f, a.describe())
+                    }
+                    is ParamAutomation.DryCut -> assertBounds(a, auto.atSample, auto.atSample + auto.rampSamples)
+                    is ParamAutomation.CutIn -> assertBounds(a, auto.atSample, auto.atSample + auto.rampSamples)
+                    is ParamAutomation.BassCut -> error("axes recipes use EqBandRamp, not BassCut: ${a.describe()}")
+                }
+            }
+            for (p in progress) {
+                val s = (p * f).toLong()
+                for (t in TrackTarget.entries) {
+                    val g = r.gainAt(t, s, if (t == TrackTarget.OUTGOING) 1f else 0f)
+                    assertTrue(g.isFinite() && g in -0.001f..1.001f, "${a.describe()} $t p=$p gain=$g")
+                    assertTrue(r.cutGainAt(t, s) in 0f..1f)
+                    for (b in EqBand.entries) assertTrue(r.eqBandGainAt(t, b, s) in -0.001f..1.001f)
+                }
+                assertTrue(r.effectSendAt(s) in 0f..1f)
+                assertTrue(r.dryGainAt(s) in 0f..1f)
+            }
+            assertEquals(0f, r.effectSendAt(f), a.describe())
+            assertEquals(0f, r.dryGainAt(f), a.describe())
+            assertEquals(a.effect == EffectMode.NONE, r.effect == null, a.describe())
+        }
+    }
+
+    private fun assertBounds(a: ResolvedAxes, start: Long, end: Long) {
+        assertTrue(start >= 0L && end <= f && start <= end, "${a.describe()} automation [$start,$end] outside [0,$f]")
+    }
+
+    @Test
+    fun `smooth crossfade is an S curve over the whole window`() {
+        val r = build(axes())
+        assertEquals(1f, r.gainAt(TrackTarget.OUTGOING, 0L, 1f), 1e-5f)
+        assertEquals(0.5f, r.gainAt(TrackTarget.OUTGOING, f / 2, 1f), 1e-4f)
+        assertEquals(0.5f, r.gainAt(TrackTarget.INCOMING, f / 2, 0f), 1e-4f)
+        assertEquals(1f, r.gainAt(TrackTarget.INCOMING, f, 0f), 1e-5f)
+    }
+
+    @Test
+    fun `overlap holds the outgoing track until three quarters`() {
+        val r = build(axes(v = VolumeMode.OVERLAP))
+        assertEquals(1f, r.gainAt(TrackTarget.OUTGOING, f / 2, 1f), 1e-5f)
+        assertEquals(0f, r.gainAt(TrackTarget.OUTGOING, f, 1f), 1e-5f)
+        assertEquals(1f, r.gainAt(TrackTarget.INCOMING, f / 4, 0f), 1e-5f)
+        assertEquals(1f, r.gainAt(TrackTarget.INCOMING, f * 3 / 4, 0f), 1e-5f)
+    }
+
+    @Test
+    fun `fade in fade out never plays both tracks at once`() {
+        val r = build(axes(v = VolumeMode.FADE_IN_FADE_OUT))
+        assertEquals(0f, r.gainAt(TrackTarget.OUTGOING, f / 2, 1f), 1e-5f)
+        assertEquals(0f, r.gainAt(TrackTarget.INCOMING, f / 2, 0f), 1e-5f)
+        assertEquals(0f, r.gainAt(TrackTarget.INCOMING, f / 4, 0f), 1e-5f)
+        assertEquals(1f, r.gainAt(TrackTarget.INCOMING, f, 0f), 1e-5f)
+    }
+
+    @Test
+    fun `cut in lines up with the bass swap point`() {
+        val a = axes(v = VolumeMode.CUT_IN_FADE_OUT, e = EqMode.CENTER_BASS_SWAP)
+        val r = build(a, beat = null)
+        val cut = r.automations.filterIsInstance<ParamAutomation.CutIn>().single()
+        val swap = r.automations.filterIsInstance<ParamAutomation.EqBandRamp>()
+            .first { it.target == TrackTarget.OUTGOING && it.band == EqBand.LOW }
+        assertEquals(swap.startSample, cut.atSample)
+        assertEquals(0f, r.cutGainAt(TrackTarget.INCOMING, cut.atSample - 1))
+        assertEquals(1f, r.cutGainAt(TrackTarget.INCOMING, cut.atSample + CUT_RAMP_SAMPLES))
+        // quick bass cut and three-band have no swap point, so the cut-in sits mid window.
+        for (e in listOf(EqMode.QUICK_BASS_CUT, EqMode.THREE_BAND_FADE)) {
+            val c = build(axes(v = VolumeMode.CUT_IN_FADE_OUT, e = e)).automations
+                .filterIsInstance<ParamAutomation.CutIn>().single()
+            assertEquals(f / 2, c.atSample)
+        }
+    }
+
+    @Test
+    fun `fade in cut out cuts at the effect dry cut or just before the window ends`() {
+        val plain = build(axes(v = VolumeMode.FADE_IN_CUT_OUT))
+        assertEquals(f - CUT_RAMP_SAMPLES, plain.automations.filterIsInstance<ParamAutomation.DryCut>().single().atSample)
+        for ((effect, frac) in listOf(EffectMode.REVERB_CUT_END to 0.85, EffectMode.ECHO_HALF_CUT_END to 0.88)) {
+            val r = build(axes(v = VolumeMode.FADE_IN_CUT_OUT, x = effect))
+            val cuts = r.automations.filterIsInstance<ParamAutomation.DryCut>()
+            assertEquals(1, cuts.size, effect.name)
+            assertEquals(Math.round(f * frac), cuts.single().atSample, effect.name)
+            val inRamp = r.volumeRamps.first { it.target == TrackTarget.INCOMING }
+            assertEquals(cuts.single().atSample, inRamp.endSample, "incoming is fully up when the dry signal is cut")
+        }
+    }
+
+    @Test
+    fun `swap point stays at least one swap ramp before the dry cut`() {
+        val swapRamp = AutomixRecipeBuilder.swapRampSamples(f)
+        for (e in listOf(EqMode.CENTER_BASS_SWAP, EqMode.END_BASS_SWAP, EqMode.START_BASS_SWAP)) {
+            for (x in listOf(EffectMode.REVERB_CUT_END, EffectMode.ECHO_HALF_CUT_END)) {
+                for (hint in listOf(null, (f * 0.89).toLong())) {
+                    for (v in listOf(VolumeMode.SMOOTH_CROSSFADE, VolumeMode.CUT_IN_FADE_OUT, VolumeMode.FADE_IN_CUT_OUT)) {
+                        val r = build(axes(v = v, e = e, x = x), hint)
+                        val dry = r.automations.filterIsInstance<ParamAutomation.DryCut>().single().atSample
+                        val w = r.automations.filterIsInstance<ParamAutomation.EqBandRamp>()
+                            .first { it.target == TrackTarget.OUTGOING }.startSample
+                        assertTrue(w <= dry - swapRamp, "$e $x hint=$hint w=$w dry=$dry")
+                        r.automations.filterIsInstance<ParamAutomation.CutIn>().forEach {
+                            assertTrue(it.atSample <= dry - swapRamp, "cut-in $e $x")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `bass swap uses the hint, else snaps to a beat, else the default`() {
+        val swapStart = { r: TransitionRecipe ->
+            r.automations.filterIsInstance<ParamAutomation.EqBandRamp>()
+                .first { it.target == TrackTarget.OUTGOING }.startSample
+        }
+        assertEquals(100_000L, swapStart(build(axes(), hint = 100_000L)))
+        // Out-of-range hint falls back to the mode default (0.485F).
+        assertEquals(Math.round(f * 0.485), swapStart(build(axes(), hint = 5L, beat = null)))
+        // No hint: 0.485F = 116400 snaps to the nearest 24000-sample beat.
+        assertEquals(120_000L, swapStart(build(axes())))
+        assertEquals(Math.round(f * 0.20), swapStart(build(axes(e = EqMode.START_BASS_SWAP), beat = null)))
+        assertEquals(Math.round(f * 0.80), swapStart(build(axes(e = EqMode.END_BASS_SWAP), beat = null)))
+    }
+
+    @Test
+    fun `incoming low band is muted until the swap and the outgoing one is gone after it`() {
+        val r = build(axes(e = EqMode.CENTER_BASS_SWAP), beat = null)
+        val w = Math.round(f * 0.485)
+        assertEquals(0f, r.eqBandGainAt(TrackTarget.INCOMING, EqBand.LOW, 0L))
+        assertEquals(0f, r.eqBandGainAt(TrackTarget.INCOMING, EqBand.LOW, w))
+        assertEquals(1f, r.eqBandGainAt(TrackTarget.INCOMING, EqBand.LOW, f))
+        assertEquals(1f, r.eqBandGainAt(TrackTarget.OUTGOING, EqBand.LOW, w))
+        assertEquals(0f, r.eqBandGainAt(TrackTarget.OUTGOING, EqBand.LOW, f))
+    }
+
+    @Test
+    fun `quick bass cut drops the outgoing bass early and leaves the incoming one alone`() {
+        val r = build(axes(e = EqMode.QUICK_BASS_CUT))
+        val at = Math.round(f * 0.05)
+        assertEquals(1f, r.eqBandGainAt(TrackTarget.OUTGOING, EqBand.LOW, at))
+        assertEquals(0f, r.eqBandGainAt(TrackTarget.OUTGOING, EqBand.LOW, at + 384), 1e-5f)
+        assertEquals(1f, r.eqBandGainAt(TrackTarget.INCOMING, EqBand.LOW, 0L))
+    }
+
+    @Test
+    fun `three band fade moves the faders only in the outer thirds`() {
+        val r = build(axes(e = EqMode.THREE_BAND_FADE))
+        assertEquals(1f, r.gainAt(TrackTarget.OUTGOING, f * 2 / 3, 1f), 1e-5f)
+        assertEquals(1f, r.gainAt(TrackTarget.INCOMING, f / 3, 0f), 1e-5f)
+        assertEquals(1f, r.gainAt(TrackTarget.INCOMING, f - 1, 0f), 1e-5f)
+        assertEquals(0f, r.gainAt(TrackTarget.OUTGOING, f, 1f), 1e-5f)
+        // Band ramps follow the table: out high ends at 0.65F, in low starts at 0.35F.
+        assertEquals(0f, r.eqBandGainAt(TrackTarget.OUTGOING, EqBand.HIGH, Math.round(f * 0.65)), 1e-5f)
+        assertEquals(0f, r.eqBandGainAt(TrackTarget.INCOMING, EqBand.LOW, Math.round(f * 0.35)), 1e-5f)
+        assertEquals(1f, r.eqBandGainAt(TrackTarget.INCOMING, EqBand.LOW, Math.round(f * 0.85)), 1e-5f)
+    }
+
+    @Test
+    fun `filters sweep on a log scale and hold their end value`() {
+        val r = build(axes(fi = FilterMode.LOWPASS_IN_HIGHPASS_OUT))
+        val mid = f / 2
+        assertEquals(Math.sqrt(220.0 * 20_000.0).toFloat(), r.filterCutoffHz(TrackTarget.INCOMING, mid), 20f)
+        assertEquals(Math.sqrt(20.0 * 4_500.0).toFloat(), r.filterCutoffHz(TrackTarget.OUTGOING, mid), 2f)
+        assertEquals(20_000f, r.filterCutoffHz(TrackTarget.INCOMING, f + 5000L))
+        assertTrue(build(axes()).filterCutoffHz(TrackTarget.OUTGOING, mid).isNaN())
+        assertEquals(FilterType.HIGH_PASS, r.filterSweeps.first { it.target == TrackTarget.OUTGOING }.type)
+        assertEquals(FilterType.LOW_PASS, r.filterSweeps.first { it.target == TrackTarget.INCOMING }.type)
+    }
+
+    @Test
+    fun `reverb effects send from the outgoing track and bound the tail`() {
+        val center = build(axes(x = EffectMode.REVERB_OUT_CENTER))
+        assertEquals(0f, center.effectSendAt((f * 0.29).toLong()))
+        assertEquals(0.7f, center.effectSendAt(f / 2), 1e-4f)
+        assertEquals(0f, center.effectSendAt((f * 0.71).toLong()), 1e-4f)
+        val params = assertNotNull(center.effect)
+        assertEquals(EffectType.REVERB, params.type)
+        assertEquals(2.0f, params.rt60Sec)
+        assertEquals(120_000, params.tailMaxSamples)
+        val outEnd = build(axes(x = EffectMode.REVERB_OUT_END))
+        assertEquals(0.75f, outEnd.effectSendAt(f - 1), 0.01f)
+        assertEquals(0f, outEnd.effectSendAt(f))
+        val cutEnd = build(axes(x = EffectMode.REVERB_CUT_END))
+        assertEquals(0.85f, cutEnd.effectSendAt(Math.round(f * 0.85)), 1e-3f)
+        assertEquals(1f, cutEnd.dryGainAt(Math.round(f * 0.85) - 1))
+        assertEquals(0f, cutEnd.dryGainAt(Math.round(f * 0.85) + CUT_RAMP_SAMPLES))
+    }
+
+    @Test
+    fun `echo is half a beat, clamped, with a bounded tail`() {
+        val r = build(axes(x = EffectMode.ECHO_HALF_CUT_END), beat = 24_000.0)
+        val p = assertNotNull(r.effect)
+        assertEquals(EffectType.ECHO_HALF, p.type)
+        assertEquals(12_000, p.delaySamples)
+        assertEquals(0.45f, p.feedback)
+        assertTrue(kotlin.math.abs(p.tailMaxSamples - Math.round(8.7 * 12_000).toInt()) <= 1)
+        // Slow tempo: the half beat is clamped to 650 ms and the tail to 4 s.
+        val slow = assertNotNull(build(axes(x = EffectMode.ECHO_HALF_CUT_END), beat = 80_000.0).effect)
+        assertEquals(31_200, slow.delaySamples)
+        assertEquals(4 * 48_000, slow.tailMaxSamples)
+        // Fast tempo clamps to 100 ms.
+        assertEquals(4_800, assertNotNull(build(axes(x = EffectMode.ECHO_HALF_CUT_END), beat = 6_000.0).effect).delaySamples)
+        // Send starts two beats before the end (1 - 2*beat/F), never later than 0.86F.
+        val send = r.automations.filterIsInstance<ParamAutomation.EffectSend>().first()
+        assertTrue(kotlin.math.abs(send.startSample - Math.round(f * (1.0 - 2.0 * 24_000.0 / f))) <= 1)
+        val late = build(axes(x = EffectMode.ECHO_HALF_CUT_END), beat = 200.0)
+        assertTrue(late.automations.filterIsInstance<ParamAutomation.EffectSend>().first().startSample >= Math.round(f * 0.86) - 1)
+        assertEquals(0f, r.effectSendAt(f))
+    }
+
+    @Test
+    fun `no effect leaves the recipe without effect params or sends`() {
+        val r = build(axes())
+        assertNull(r.effect)
+        assertTrue(r.automations.none { it is ParamAutomation.EffectSend || it is ParamAutomation.DryCut })
+    }
+
+    @Test
+    fun `fade length never exceeds the base total and metadata is kept`() {
+        val r = build(axes(x = EffectMode.REVERB_OUT_END))
+        assertTrue(r.fadeSamples <= r.totalSamples)
+        assertEquals("beat_matched", r.reason)
+        assertNull(r.reportedAxes)
+    }
+}

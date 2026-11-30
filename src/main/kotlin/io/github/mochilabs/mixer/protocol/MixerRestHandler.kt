@@ -484,6 +484,14 @@ class MixerRestHandler(private val plugin: MixerPlugin) {
         if (c == null && n == null && si == null && k == null) {
             throw ResponseStatusException(HttpStatus.BAD_REQUEST, "Nothing to update (send crossfade, normalization, silenceSkip, or key)")
         }
+        if ((c != null && c.enabled == null && c.durationMs == null && c.curve == null && c.mode == null) ||
+            (n != null && n.enabled == null && n.targetLufs == null) ||
+            (si != null && si.enabled == null && si.thresholdDb == null && si.minSoundMs == null &&
+                si.headScanMs == null && si.tailScanMs == null && si.tailConfirmMs == null) ||
+            (k != null && k.enabled == null && k.scanMs == null)
+        ) {
+            throw ResponseStatusException(HttpStatus.BAD_REQUEST, "A section was sent with no fields to update")
+        }
         val curve = c?.curve?.let {
             RampCurve.fromWire(it) ?: throw ResponseStatusException(
                 HttpStatus.BAD_REQUEST, "Unknown crossfade curve '$it' (use 'equalPower', 'linear', or 'sCurve')",
@@ -501,10 +509,10 @@ class MixerRestHandler(private val plugin: MixerPlugin) {
             curve?.let { mixer.crossfadeCurve = it }
             mode?.let { mixer.crossfadeMode = it }
         }
-        if (n != null) mixer.updateNormalization(n.enabled ?: mixer.normalizationEnabled, n.targetLufs)
+        if (n != null) mixer.updateNormalization(n.enabled, n.targetLufs)
         if (si != null) {
             mixer.updateSilence(
-                enabled = si.enabled ?: mixer.silenceSkipEnabled,
+                enabledOrNull = si.enabled,
                 thresholdDb = si.thresholdDb,
                 minSoundMs = si.minSoundMs,
                 headScanMs = si.headScanMs,
@@ -512,7 +520,7 @@ class MixerRestHandler(private val plugin: MixerPlugin) {
                 confirmMs = si.tailConfirmMs,
             )
         }
-        if (k != null) mixer.updateKey(k.enabled ?: mixer.keyDetectionEnabled, k.scanMs)
+        if (k != null) mixer.updateKey(k.enabled, k.scanMs)
         return stateById(guildId, id)
     }
 

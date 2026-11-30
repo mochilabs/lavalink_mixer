@@ -63,9 +63,10 @@ class GuildMixer(
     var normalizationEnabled: Boolean by settings::normalizationEnabled
     var targetLufs: Float by settings::targetLufs
 
-    fun updateNormalization(enabled: Boolean, newTargetLufs: Float? = null) {
+    fun updateNormalization(enabledOrNull: Boolean?, newTargetLufs: Float? = null) {
         var needsBaselineTrack: AudioTrack? = null
         synchronized(lock) {
+            val enabled = enabledOrNull ?: normalizationEnabled
             normalizationEnabled = enabled
             newTargetLufs?.let { targetLufs = it.coerceIn(-30.0f, -6.0f) }
             if (!enabled) {
@@ -92,8 +93,9 @@ class GuildMixer(
         needsBaselineTrack?.let { scheduleBaselineAnalysis(it) }
     }
 
-    fun updateKey(enabled: Boolean, scanMs: Long? = null) {
+    fun updateKey(enabledOrNull: Boolean?, scanMs: Long? = null) {
         val playing = synchronized(lock) {
+            val enabled = enabledOrNull ?: keyDetectionEnabled
             keyDetectionEnabled = enabled
             scanMs?.let { keyScanMs = it.coerceIn(5000, 60000) }
             if (enabled) mainTrack() else null
@@ -104,7 +106,7 @@ class GuildMixer(
     }
 
     fun updateSilence(
-        enabled: Boolean,
+        enabledOrNull: Boolean?,
         thresholdDb: Float? = null,
         minSoundMs: Long? = null,
         headScanMs: Long? = null,
@@ -112,6 +114,7 @@ class GuildMixer(
         confirmMs: Long? = null,
     ) {
         val playing = synchronized(lock) {
+            val enabled = enabledOrNull ?: silenceSkipEnabled
             silenceSkipEnabled = enabled
             thresholdDb?.let { silenceThresholdDb = it.coerceIn(-90f, -20f) }
             minSoundMs?.let { silenceMinSoundMs = it.coerceIn(20, 2000) }
@@ -1244,8 +1247,7 @@ class GuildMixer(
     data class CurrentTransition(val mode: String, val axes: ResolvedAxes)
 
     fun currentTransition(): CurrentTransition? {
-        if (!crossfade.xfadeActive) return null
-        val recipe = crossfade.activeRecipe ?: return null
+        val recipe = synchronized(lock) { if (crossfade.xfadeActive) crossfade.activeRecipe else null } ?: return null
         val axes = recipe.axes ?: recipe.reportedAxes ?: return null
         return CurrentTransition(CrossfadeMode.AUTOMIX.wireName, axes)
     }

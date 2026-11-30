@@ -38,6 +38,7 @@ class TransitionEffectBus {
     private var attached: AudioTrack? = null
     private var owner: AudioTrack? = null
     private var pendingRecipe: TransitionRecipe? = null
+    private var runningRecipe: TransitionRecipe? = null
     private var releaseLeft = 0
     private var silentRun = 0
 
@@ -84,6 +85,8 @@ class TransitionEffectBus {
     fun onRecipe(recipe: TransitionRecipe?, currentTrack: AudioTrack?) {
         consumeCommands()
         val wantsEffect = recipe?.effect != null && recipe.axes != null && allocated
+        // A handoff chain re-reports the recipe the bus already runs; that must not restart the effect.
+        if (wantsEffect && state != State.IDLE && (recipe === runningRecipe || recipe === pendingRecipe)) return
         if (wantsEffect) {
             if (state == State.IDLE) activate(recipe!!, currentTrack) else {
                 pendingRecipe = recipe
@@ -149,6 +152,7 @@ class TransitionEffectBus {
         next.reset()
         next.configure(params)
         proc = next
+        runningRecipe = recipe
         attached = currentTrack
         owner = null
         silentRun = 0
@@ -171,6 +175,7 @@ class TransitionEffectBus {
     private fun finishToIdle(currentTrack: AudioTrack?) {
         proc?.reset()
         proc = null
+        runningRecipe = null
         attached = null
         owner = null
         val next = pendingRecipe
@@ -192,6 +197,7 @@ class TransitionEffectBus {
         if (seq == lastSeq) return
         lastSeq = seq
         val bits = pendingBits.getAndSet(0)
+        if (bits and BIT_OWNER != 0) owner = pendingOwner
         if (bits and BIT_RESET != 0) {
             pendingRecipe = null
             finishToIdle(null)
@@ -202,7 +208,6 @@ class TransitionEffectBus {
             if (state == State.ACTIVE || state == State.DRAINING) beginRelease()
             return
         }
-        if (bits and BIT_OWNER != 0) owner = pendingOwner
     }
 
     companion object {

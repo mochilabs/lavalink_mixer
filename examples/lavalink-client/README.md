@@ -19,6 +19,7 @@ Optional server defaults in `application.yml`:
 mixer:
   crossfadeEnabled: true
   crossfadeMs: 5000
+  crossfadeMode: SIMPLE   # SIMPLE or AUTOMIX
   fadeInMs: 300
   duckLevel: 0.2
   duckFadeMs: 300
@@ -30,16 +31,14 @@ mixer:
   tailConfirmMs: 1000
   normalizationEnabled: false
   targetLufs: -14.0
-  bpmDetectionEnabled: false
   bpmScanMs: 30000
   keyDetectionEnabled: false
   keyScanMs: 30000
-  beatmatchEnabled: false
   maxTempoChange: 0.08
   beatmatchMinConfidence: 0.30
 ```
 
-Per-guild settings can also be changed through `/mixer/*` REST endpoints.
+Per-guild settings can also be changed with one partial update, `PATCH /mixer/{guildId}`.
 Requests use Lavalink's normal `Authorization` header. Use string guild IDs in
 JSON; Discord snowflakes are not safe as JavaScript numbers.
 
@@ -76,33 +75,29 @@ the two tracks from both playing loud for most of a long fade. Example
 per-guild settings:
 
 ```http
-POST /mixer/crossfade
-{"guildId":"123456789012345678","enabled":true,"durationMs":5000,"curve":"equalPower"}
+PATCH /mixer/123456789012345678
+{"crossfade":{"enabled":true,"durationMs":5000,"curve":"equalPower","mode":"simple"}}
 
-POST /mixer/fade-in
-{"guildId":"123456789012345678","durationMs":300}
+PATCH /mixer/123456789012345678
+{"silenceSkip":{"enabled":true,"thresholdDb":-60,"tailConfirmMs":1000},"normalization":{"enabled":true,"targetLufs":-14}}
 
-POST /mixer/silence
-{"guildId":"123456789012345678","enabled":true,"thresholdDb":-60,"tailConfirmMs":1000}
-
-POST /mixer/normalization
-{"guildId":"123456789012345678","enabled":true,"targetLufs":-14}
-
-POST /mixer/key
-{"guildId":"123456789012345678","enabled":true,"scanMs":30000}
-
-POST /mixer/bpm
-{"guildId":"123456789012345678","enabled":true,"beatmatchEnabled":true,"scanMs":30000,"maxTempoChange":0.08,"minConfidence":0.30}
+PATCH /mixer/123456789012345678
+{"key":{"enabled":true,"scanMs":30000}}
 ```
 
-Beat-matched transitions require crossfade, BPM detection, and beat matching all
-enabled. Measurements may not be ready for the first transition; the server
+Every section and field is optional, and a rejected value changes nothing.
+
+Set `crossfade.mode` to `automix` for tempo-aware transitions: beat matching when
+the tempos allow it, plus a volume, EQ, filter, and effect choice per track pair.
+It needs crossfade enabled and analyzes each preloaded track once more
+(`crossfade.curve` only applies to `simple`). Read the chosen modes from
+`currentTransition` on `/mixer/state` or from `overlapStart.axes`. Measurements may not be ready for the first transition; the server
 uses available trim data and otherwise falls back to ordinary crossfade. Missing
 or unknown analysis features keep the configured crossfade duration, bounded by
 available outgoing content. The compatibility state label `short_crossfade` does
 not imply a 1.5-second fade.
 
-Key estimation is independent of BPM. Check `keyDetectionSupported` on
+Key estimation is independent of the crossfade mode. Check `keyDetectionSupported` on
 `/mixer/info`, then read `currentTrackKey` or `nextTrackKey` on `/mixer/state`.
 Compare the result's `identifier` with the confirmed track before displaying it.
 For `type: "estimated"`, display `key` and `scale`, such as `G minor`.
@@ -125,8 +120,7 @@ Forward raw Lavalink WebSocket messages to the bot's event handler. On
 `/mixer/queue/arm` to that node. The request's `encodedTrack` must be the exact
 Lavalink-encoded track. If the bot queue is empty, send `isEmpty: true`.
 The event fires at `crossfadeMs + 7000ms` remaining, or at
-`crossfadeMs + min(2 * bpmScanMs + 7000ms, 120000ms)` when BPM detection and
-beat matching are enabled. This gives the server time to scan both tracks.
+`crossfadeMs + min(2 * bpmScanMs + 7000ms, 120000ms)` in automix mode. This gives the server time to scan both tracks.
 
 ```http
 POST /mixer/queue/arm

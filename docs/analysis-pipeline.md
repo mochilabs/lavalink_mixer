@@ -91,7 +91,7 @@ To prevent stale pre-seek audio from contaminating a post-seek analysis window:
 
 ### Warmup & arming reuse (`requestPreanalysis`)
 
-- `shouldWarmNormFor(track)` enables loudness measurement during `requestPreanalysis` automatically when `normalizationEnabled` is on, at least one full-pass detector (`silenceSkipEnabled` or `bpmDetectionEnabled`) is active, and the track is seekable with `duration <= SEQUENTIAL_MAX_MS`.
+- `shouldWarmNormFor(track)` enables loudness measurement during `requestPreanalysis` automatically when `normalizationEnabled` is on, at least one full-pass detector (`silenceSkipEnabled` or automix mode, which runs BPM analysis) is active, and the track is seekable with `duration <= SEQUENTIAL_MAX_MS`.
 - Because sequential 1-pass already decodes `0 -> EOF`, caching `AnalysisCaches.norm` during warmup adds zero extra I/O and eliminates the second track open previously triggered at `arm()` time.
 - Calling `analyzeBlocking(track, cacheOnly = true)` directly preserves its explicit `includeNormalization = !cacheOnly` (`false`) contract.
 

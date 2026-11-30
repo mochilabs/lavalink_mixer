@@ -78,6 +78,7 @@ concurrent `getOrCreate` calls.
 | `CrossfadeEngine` | Prepares and starts an overlap on the deck, drives the fade gains, and performs the handoff or abort. |
 | `OverlayController` | Owns the announcement queue, the sequential overlay on the deck, and parallel overlay slots. |
 | `FeederElection` | Elects the `MixerFilter` instance that feeds the mixer and watches the filter heartbeat. |
+| `TransitionEffectBus` | Owns the automix reverb and echo state and their ringing tail. It belongs to the guild mixer, not to a filter, so the tail survives the new filter chain Lavaplayer builds at a handoff. |
 | `ProtocolController` | Owns protocol state, armed-track metadata, JIT requests, and the ordered action executor. |
 | `EpochGate` | Tracks the current epoch, reset grace window, and recent request fingerprints. |
 | `AnalysisCoordinator` | Schedules each guild's analysis scans one at a time, defers warmups and retries, and writes results to `AnalysisCaches`. |
@@ -369,7 +370,7 @@ are separate steps. `ARMED` is not an additional audio player or an analysis sta
 
 `checkJitWindow()` requests the next track when the known duration has at most
 `crossfadeMs + 7000` ms remaining, or `crossfadeMs + min(2 * bpmScanMs + 7000, 120000)`
-ms when BPM detection and beat matching are enabled. This reserves time for
+ms in automix mode. This reserves time for
 head and tail scans. Short tracks receive a 500 ms settle delay.
 The reset grace window can delay dispatch further. Sequence checks suppress
 duplicate notifications and notifications for replaced tracks.
@@ -421,7 +422,7 @@ guide requires `autoSkip: false`. Crossfade advances include a `handoffId`.
 
 See [Single-Pass Analysis Pipeline](analysis-pipeline.md) ([한국어](analysis-pipeline.ko.md)) for the full design of single-open extraction, and [architecture.ko.md](architecture.ko.md) for the Korean translation of this document.
 
-Silence detection, normalization, BPM detection, and key detection default to disabled.
+Silence detection, normalization, key detection, and automix (which turns on BPM analysis) default to disabled.
 Analysis decodes through `TrackAnalysisService`, separate from live secondary
 playback (`Live` sub playback and analysis never share a decoder instance). `AnalysisState`
 serializes scans per guild, deduplicates retries (at most `MAX_FAILURE_RETRIES = 1` retry
@@ -484,6 +485,45 @@ labels (`beat_matched`, `short_crossfade`, `crossfade`, `preserve`) remain for
 protocol-v2 compatibility while the one-line `crossfade` log reports the active
 `strategy=` and metric confidences.
 
+### Crossfade modes and automix axes
+
+`crossfadeMode` is `simple` (a timed fade with `crossfadeCurve`, no recipe) or `automix`.
+Gapless advance to the queued next track is not a mode; it always runs. `planCrossfadeLocked`
+returns a plain `TrimTransition` window in simple mode and `planAutomixLocked` in automix mode:
+
+1. The adaptive planner (or a plain window when the incoming track is missing, unseekable, or
+   starts outside the analysed head) decides window, tempo sync, handoff, and recovery.
+   Its recipes carry `fadeSamples`, the two-track fade, which is shorter than `totalSamples`
+   by the incoming-only recovery.
+2. `DOWNBEAT_CUT` keeps its recipe and reports `reportedAxes = fadeInCutOut / quickBassCut /
+   none / none`; it has no room for axes.
+3. Otherwise `AutomixAxisSelector` scores every eligible volume x EQ x filter x effect combination
+   (625 at most). Gates depend on window length (`MID_GATE_MS` 2.5 s, `LONG_GATE_MS` 3.5 s),
+   sync, key clash, and beat confidence; cross-axis bans remove combinations such as a cut-end
+   effect with `overlap`. A per-axis repetition penalty from `TransitionMemory.historyAxes` applies
+   only when the best alternative on that axis is within 0.15, and a deterministic seed breaks ties.
+4. `AxisSelectionCache` (guarded by the guild lock) keeps one choice per `(outgoing, incoming,
+   advanceSeq)` by track identity and re-checks the gates against current inputs before reuse, so
+   repeated polls do not reshuffle. `TransitionMemory.recordAxes` runs once, when the overlap starts.
+5. `AutomixRecipeBuilder` turns the axes into automations: volume ramps, `EqBandRamp`s, log-frequency
+   `FilterCutoff` sweeps, `EffectSend` ramps, a `DryCut` for cut-end effects, and a `CutIn` gate. All
+   numbers live in that file.
+
+A recipe with `axes != null` takes the automix branch in `MixerFilter`; recipes without axes run the
+original path unchanged (`SimpleModeGoldenTest` pins its output). `AutomixChainProcessor` (one per
+filter, preallocated) applies, per chunk: filter sweeps, EQ (200 Hz LR4 two-band, or the 250 Hz / 2.5 kHz
+`Crossover3BandLR4`), the effect send taken after normalization and before the fader, then the fader and
+the 10 ms dry-cut and cut-in gates sample by sample, and finally the wet signal. It splits chunks into
+1024-sample segments so nothing grows on the audio thread.
+
+`TransitionEffectBus` moves through `IDLE`, `ACTIVE`, `DRAINING`, and a 30 ms `RELEASING`. It starts when
+the recipe has an effect, drains once the recipe sample passes `fadeSamples` (the send is zero from there),
+and ends when the tail bound is reached (2.5 s reverb; echo `min(8.7 x delay, 4 s)`, both with a 0.5 s
+linear release). The control side talks to it through OR-ed command bits (`requestRelease`, `setOwner`,
+`requestReset`) so a burst of commands cannot lose one. A handoff calls `setOwner(clone)`; the tail
+survives while the main track is the old outgoing track or that clone, and releases when anything else
+plays, on stop, seek, abort, or destroy.
+
 ### Adaptive Automix Engine
 
 `AdaptiveTransitionPlanner` selects and generates declarative `TransitionRecipe` specifications
@@ -517,8 +557,9 @@ sticky album mode.
 `TempoStretcher` applies producer-side speed changes using lavadsp. Low confidence,
 incompatible tempos, and unavailable grids can fall back to ordinary crossfade.
 Native stretching failures fall back to forwarding unstretched PCM.
-Beat phase is not a musical downbeat. Enabling beat matching does not by itself
-enable BPM analysis in `updateBeatmatch()`.
+Beat phase is not a musical downbeat. Beat matching has no switch of its own: tempo
+analysis and matching follow `crossfadeMode == AUTOMIX` while crossfade is enabled
+(`MixerSettings.automixActive`).
 
 `BpmDetector` normalizes energy and spectral analysis levels, retains local
 autocorrelation tempo candidates, and fits each candidate's period/phase with WLS.

@@ -43,6 +43,7 @@ enum class RampCurve(val wireName: String) {
 
 enum class FilterType {
     HIGH_PASS,
+    LOW_PASS,
 }
 
 enum class TransitionStrategy {
@@ -71,6 +72,44 @@ sealed interface ParamAutomation {
         val endSample: Long,
         val startHz: Float,
         val endHz: Float,
+        /** Interpolate in log-frequency, which sweeps evenly to the ear. */
+        val logarithmic: Boolean = false,
+        val q: Float = 0.70710677f,
+        /** Keep [endHz] after [endSample] instead of dropping the filter. */
+        val holdEnd: Boolean = false,
+    ) : ParamAutomation
+
+    /** Gain ramp of one EQ band of [target]; 1 before the first ramp. */
+    data class EqBandRamp(
+        val target: TrackTarget,
+        val band: EqBand,
+        val startSample: Long,
+        val endSample: Long,
+        val fromGain: Float,
+        val toGain: Float,
+        val curve: RampCurve = RampCurve.EQUAL_POWER,
+    ) : ParamAutomation
+
+    /** Send level of the outgoing (pre-fader) signal into the effect bus. */
+    data class EffectSend(
+        val startSample: Long,
+        val endSample: Long,
+        val fromGain: Float,
+        val toGain: Float,
+        val curve: RampCurve = RampCurve.LINEAR,
+    ) : ParamAutomation
+
+    /** Cuts the outgoing dry signal to silence at [atSample]; the wet tail keeps ringing. */
+    data class DryCut(
+        val atSample: Long,
+        val rampSamples: Int = CUT_RAMP_SAMPLES,
+    ) : ParamAutomation
+
+    /** Opens [target] from silence at [atSample] with a short linear ramp. */
+    data class CutIn(
+        val target: TrackTarget,
+        val atSample: Long,
+        val rampSamples: Int = CUT_RAMP_SAMPLES,
     ) : ParamAutomation
 
     data class BassCut(
@@ -78,8 +117,13 @@ sealed interface ParamAutomation {
         val atSample: Long,
         val muteLow: Boolean,
         val rampSamples: Int = 720, // 15ms @ 48kHz
+        /** The low band is already muted before [atSample] (the target enters with its bass held back). */
+        val initiallyMuted: Boolean = false,
     ) : ParamAutomation
 }
+
+/** 10 ms at 48 kHz: long enough to avoid a click, short enough to read as a cut. */
+const val CUT_RAMP_SAMPLES: Int = 480
 
 data class BeatSyncConfig(
     val enabled: Boolean,
@@ -97,11 +141,24 @@ data class TransitionRecipe(
     val sync: BeatSyncConfig,
     val automations: List<ParamAutomation> = emptyList(),
     val reason: String = strategy.name.lowercase(),
+    /** Length of the two-track fade; the effect tail may run past it. Equals [totalSamples] unless set. */
+    val fadeSamples: Long = totalSamples,
+    /** Non-null selects the automix chain processor; null keeps the simple mix path untouched. */
+    val axes: ResolvedAxes? = null,
+    /** Axes shown to clients when they differ from what [axes] executes (downbeat cut). */
+    val reportedAxes: ResolvedAxes? = null,
+    val effect: EffectParams? = null,
 ) {
     val volumeRamps: List<ParamAutomation.VolumeRamp> = automations.filterIsInstance<ParamAutomation.VolumeRamp>()
     val bassCuts: List<ParamAutomation.BassCut> = automations.filterIsInstance<ParamAutomation.BassCut>()
     val filterSweeps: List<ParamAutomation.FilterCutoff> = automations.filterIsInstance<ParamAutomation.FilterCutoff>()
     val hasBassCuts: Boolean get() = bassCuts.isNotEmpty()
+
+    // Typed copies so the audio thread never iterates or boxes while looking up.
+    private val eqRamps: List<ParamAutomation.EqBandRamp> = automations.filterIsInstance<ParamAutomation.EqBandRamp>()
+    private val effectSends: List<ParamAutomation.EffectSend> = automations.filterIsInstance<ParamAutomation.EffectSend>()
+    private val dryCuts: List<ParamAutomation.DryCut> = automations.filterIsInstance<ParamAutomation.DryCut>()
+    private val cutIns: List<ParamAutomation.CutIn> = automations.filterIsInstance<ParamAutomation.CutIn>()
 
     /** Replaces the curve of the equal-power fade ramps; the filter-sweep fallback keeps its linear ramps. */
     fun withFadeCurve(curve: RampCurve): TransitionRecipe {
@@ -142,7 +199,13 @@ data class TransitionRecipe(
                 }
             }
         }
-        val cut = activeCut ?: return 1.0f
+        val cut = activeCut ?: run {
+            for (i in bassCuts.indices) {
+                val c = bassCuts[i]
+                if (c.target == target && c.initiallyMuted && currentSample < c.atSample) return 0.0f
+            }
+            return 1.0f
+        }
         val elapsed = currentSample - cut.atSample
         val ramp = cut.rampSamples.coerceAtLeast(1)
         if (elapsed >= ramp) {
@@ -172,5 +235,89 @@ data class TransitionRecipe(
         val span = (sweep.endSample - sweep.startSample).coerceAtLeast(1L)
         val progress = ((currentSample - sweep.startSample).toDouble() / span.toDouble()).coerceIn(0.0, 1.0).toFloat()
         return sweep.startHz + (sweep.endHz - sweep.startHz) * progress
+    }
+    /**
+     * Cutoff in Hz of the sweep active at [currentSample], or NaN when none applies. Allocation free,
+     * unlike [filterCutoffAt]; sweeps with `holdEnd` stay active after their end.
+     */
+    fun filterCutoffHz(target: TrackTarget, currentSample: Long): Float {
+        var best: ParamAutomation.FilterCutoff? = null
+        for (i in filterSweeps.indices) {
+            val s = filterSweeps[i]
+            if (s.target != target || currentSample < s.startSample) continue
+            if (currentSample <= s.endSample || s.holdEnd) best = s
+        }
+        val sweep = best ?: return Float.NaN
+        if (currentSample >= sweep.endSample) return sweep.endHz
+        val span = (sweep.endSample - sweep.startSample).coerceAtLeast(1L)
+        val p = ((currentSample - sweep.startSample).toDouble() / span.toDouble()).coerceIn(0.0, 1.0)
+        return if (sweep.logarithmic && sweep.startHz > 0f && sweep.endHz > 0f) {
+            Math.exp(Math.log(sweep.startHz.toDouble()) + (Math.log(sweep.endHz.toDouble()) - Math.log(sweep.startHz.toDouble())) * p).toFloat()
+        } else {
+            (sweep.startHz + (sweep.endHz - sweep.startHz) * p).toFloat()
+        }
+    }
+
+    /** Gain of one EQ band of [target]; 1 before its first ramp, the last ramp's end value afterwards. */
+    fun eqBandGainAt(target: TrackTarget, band: EqBand, currentSample: Long): Float {
+        var active: ParamAutomation.EqBandRamp? = null
+        var past: ParamAutomation.EqBandRamp? = null
+        for (i in eqRamps.indices) {
+            val r = eqRamps[i]
+            if (r.target != target || r.band != band) continue
+            if (currentSample in r.startSample..r.endSample) active = r
+            else if (currentSample > r.endSample && (past == null || r.endSample >= past.endSample)) past = r
+        }
+        if (active != null) {
+            val span = (active.endSample - active.startSample).coerceAtLeast(1L)
+            val p = ((currentSample - active.startSample).toDouble() / span.toDouble()).coerceIn(0.0, 1.0).toFloat()
+            return active.curve.gain(active.fromGain, active.toGain, p)
+        }
+        return past?.toGain ?: 1f
+    }
+
+    /** Level of the effect send; always 0 at or after [fadeSamples] so the tail decays on its own. */
+    fun effectSendAt(currentSample: Long): Float {
+        if (currentSample >= fadeSamples) return 0f
+        var active: ParamAutomation.EffectSend? = null
+        var past: ParamAutomation.EffectSend? = null
+        for (i in effectSends.indices) {
+            val r = effectSends[i]
+            if (currentSample in r.startSample..r.endSample) active = r
+            else if (currentSample > r.endSample && (past == null || r.endSample >= past.endSample)) past = r
+        }
+        if (active != null) {
+            val span = (active.endSample - active.startSample).coerceAtLeast(1L)
+            val p = ((currentSample - active.startSample).toDouble() / span.toDouble()).coerceIn(0.0, 1.0).toFloat()
+            return active.curve.gain(active.fromGain, active.toGain, p)
+        }
+        return past?.toGain ?: 0f
+    }
+
+    /** Outgoing dry level: 1 until a [ParamAutomation.DryCut], a linear ramp to 0 after it, and 0 from [fadeSamples]. */
+    fun dryGainAt(currentSample: Long): Float {
+        if (currentSample >= fadeSamples) return 0f
+        var gain = 1f
+        for (i in dryCuts.indices) {
+            val c = dryCuts[i]
+            if (currentSample < c.atSample) continue
+            val ramp = c.rampSamples.coerceAtLeast(1)
+            val g = 1f - ((currentSample - c.atSample).toFloat() / ramp.toFloat()).coerceIn(0f, 1f)
+            if (g < gain) gain = g
+        }
+        return gain
+    }
+
+    /** Gate of [target] from a [ParamAutomation.CutIn]: 0 before it, a linear ramp to 1, 1 afterwards or without one. */
+    fun cutGainAt(target: TrackTarget, currentSample: Long): Float {
+        var gain = 1f
+        for (i in cutIns.indices) {
+            val c = cutIns[i]
+            if (c.target != target) continue
+            val ramp = c.rampSamples.coerceAtLeast(1)
+            val g = ((currentSample - c.atSample).toFloat() / ramp.toFloat()).coerceIn(0f, 1f)
+            if (g < gain) gain = g
+        }
+        return gain
     }
 }

@@ -51,6 +51,20 @@ class PcmBiquadFilter {
         a2 = ((1.0 - alpha) / a0).toFloat()
     }
 
+    /** Second-order all-pass (unity magnitude, 180 degree phase shift at [cutoffHz]). */
+    fun setAllPass(sampleRate: Int, cutoffHz: Float, q: Double = BUTTERWORTH_Q) {
+        val omega = 2.0 * Math.PI * cutoffHz.toDouble() / sampleRate.toDouble()
+        val cosW = cos(omega)
+        val alpha = sin(omega) / (2.0 * q)
+
+        val a0 = 1.0 + alpha
+        b0 = ((1.0 - alpha) / a0).toFloat()
+        b1 = ((-2.0 * cosW) / a0).toFloat()
+        b2 = ((1.0 + alpha) / a0).toFloat()
+        a1 = ((-2.0 * cosW) / a0).toFloat()
+        a2 = ((1.0 - alpha) / a0).toFloat()
+    }
+
     fun process(
         input: FloatArray,
         output: FloatArray,

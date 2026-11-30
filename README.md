@@ -28,6 +28,7 @@ The plugin requires no Lavalink source changes. Analysis runs in Kotlin/JVM on a
 | --- | --- | --- |
 | REST & WebSocket OpenAPI schema | [openapi.yaml](api/openapi.yaml) | — |
 | Bot integration guide (Protocol v2) | [examples/lavalink-client/README.md](examples/lavalink-client/README.md) | [examples/lavalink-client/README.ko.md](examples/lavalink-client/README.ko.md) |
+| Migrating to crossfade modes and `PATCH /mixer/{guildId}` | [docs/migration.md](docs/migration.md) | [docs/migration.ko.md](docs/migration.ko.md) |
 | Architecture, locks, and mixing graph | [docs/architecture.md](docs/architecture.md) | [docs/architecture.ko.md](docs/architecture.ko.md) |
 | Single-pass analysis pipeline | [docs/analysis-pipeline.md](docs/analysis-pipeline.md) | [docs/analysis-pipeline.ko.md](docs/analysis-pipeline.ko.md) |
 | Build, test matrix, and release workflow | [docs/development.md](docs/development.md) | [docs/development.ko.md](docs/development.ko.md) |

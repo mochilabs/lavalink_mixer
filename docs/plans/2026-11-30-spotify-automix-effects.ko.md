@@ -8,6 +8,8 @@
 > - Spotify의 **모든 모드(볼륨 5 · EQ 5 · 필터 5 · 효과 5)를 구현**하고, 선택기가 축별로 조합한다.
 > - 클라이언트 입력은 on/off 하나, 출력은 "골라진 4축" 보고뿐.
 
+> **구현 반영 노트**: 실제 구현은 옵트인 플래그 대신 `crossfade.mode = simple | automix`로 기존 비트매치를 대체했고 설정은 `PATCH /mixer/{guildId}`로 통합됐다. 현재 동작은 [migration.ko.md](../migration.ko.md)를 따른다.
+
 > 구현 설계(파일·타입·순서): [2026-11-30-spotify-automix-effects-impl.ko.md](2026-11-30-spotify-automix-effects-impl.ko.md)
 
 > 작업 전 `CLAUDE.md`, `AGENTS.md`, `docs/architecture.md`를 먼저 읽을 것. 이 문서는 설계 계획이며 코드/테스트가 현재 동작의 근거.

@@ -2,12 +2,25 @@ package io.github.mochilabs.mixer
 
 import java.util.concurrent.ConcurrentHashMap
 
+/** Recently used mode of each axis, newest first. */
+class AxisHistory(
+    val volume: List<VolumeMode>,
+    val eq: List<EqMode>,
+    val filter: List<FilterMode>,
+    val effect: List<EffectMode>,
+) {
+    companion object {
+        val EMPTY = AxisHistory(emptyList(), emptyList(), emptyList(), emptyList())
+    }
+}
+
 /**
  * Tracks recent transition strategies per guild to prevent mechanical repetition
  * and introduce musical transition variation.
  */
 class TransitionMemory(val historySize: Int = 5) {
     private val histories = ConcurrentHashMap<Long, ArrayDeque<TransitionStrategy>>()
+    private val axisHistories = ConcurrentHashMap<Long, ArrayDeque<ResolvedAxes>>()
 
     fun record(guildId: Long, strategy: TransitionStrategy) {
         val deque = histories.computeIfAbsent(guildId) { ArrayDeque() }
@@ -76,8 +89,28 @@ class TransitionMemory(val historySize: Int = 5) {
         return (h ushr 8).toFloat() / (1 shl 24).toFloat() * SEED_JITTER
     }
 
+    /** Records the axes of a transition that actually started, once per overlap. */
+    fun recordAxes(guildId: Long, axes: ResolvedAxes) {
+        val deque = axisHistories.computeIfAbsent(guildId) { ArrayDeque() }
+        synchronized(deque) {
+            deque.addFirst(axes)
+            while (deque.size > historySize) deque.removeLast()
+        }
+    }
+
+    /** Per-axis history, newest first, for the axis selector's repetition penalty. */
+    fun historyAxes(guildId: Long): AxisHistory {
+        val deque = axisHistories[guildId] ?: return AxisHistory.EMPTY
+        synchronized(deque) {
+            return AxisHistory(
+                deque.map { it.volume }, deque.map { it.eq }, deque.map { it.filter }, deque.map { it.effect },
+            )
+        }
+    }
+
     fun clear(guildId: Long) {
         histories.remove(guildId)
+        axisHistories.remove(guildId)
     }
 
     companion object {

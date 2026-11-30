@@ -453,7 +453,7 @@ object AdaptiveTransitionPlanner {
         )
     }
 
-    private fun keyClash(a: KeyEstimate?, b: KeyEstimate?): Boolean {
+    internal fun keyClash(a: KeyEstimate?, b: KeyEstimate?): Boolean {
         if (a == null || b == null || a !is KeyEstimate.Candidate || b !is KeyEstimate.Candidate || minOf(a.confidence, b.confidence) < 0.6f) return false
         val relA = (a.pitchClass + if (a.mode == KeyMode.MINOR) 3 else 0) % 12
         val relB = (b.pitchClass + if (b.mode == KeyMode.MINOR) 3 else 0) % 12

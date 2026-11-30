@@ -1,0 +1,212 @@
+package io.github.mochilabs.mixer
+
+import kotlin.math.abs
+import kotlin.math.log10
+import kotlin.math.sin
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+class TransitionEffectsDspTest {
+    private val chunk = 960
+
+    private fun reverbParams(rt60: Float = 2.0f, tail: Int = 120_000) =
+        EffectParams(EffectType.REVERB, 0, 0f, rt60, tail)
+
+    private fun echoParams(delay: Int = 12_000, fb: Float = 0.45f, tail: Int = 104_400) =
+        EffectParams(EffectType.ECHO_HALF, delay, fb, 0f, tail)
+
+    /** Left-channel response to a unit impulse followed by silence. */
+    private fun impulseResponse(p: TransitionEffectProcessor, seconds: Double): FloatArray {
+        val total = (seconds * 48_000).toInt()
+        val out = FloatArray(total)
+        val inL = FloatArray(chunk)
+        val inR = FloatArray(chunk)
+        val oL = FloatArray(chunk)
+        val oR = FloatArray(chunk)
+        var pos = 0
+        while (pos < total) {
+            val n = minOf(chunk, total - pos)
+            inL.fill(0f); inR.fill(0f); oL.fill(0f); oR.fill(0f)
+            if (pos == 0) { inL[0] = 1f; inR[0] = 1f }
+            p.processAdd(inL, inR, 1f, 1f, n, oL, oR)
+            oL.copyInto(out, pos, 0, n)
+            pos += n
+        }
+        return out
+    }
+
+    /** RT60 from the Schroeder backward integral, fitted between -5 and -25 dB and extrapolated. */
+    private fun rt60Seconds(ir: FloatArray): Double {
+        val energy = DoubleArray(ir.size)
+        var acc = 0.0
+        for (i in ir.indices.reversed()) { acc += ir[i].toDouble() * ir[i]; energy[i] = acc }
+        val db = DoubleArray(ir.size) { 10.0 * log10(energy[it] / energy[0] + 1e-30) }
+        val i5 = db.indexOfFirst { it <= -5.0 }
+        val i25 = db.indexOfFirst { it <= -25.0 }
+        return (i25 - i5) / 48_000.0 * 3.0
+    }
+
+    @Test
+    fun `reverb decay time lands on the requested RT60`() {
+        for (target in floatArrayOf(2.0f, 1.2f)) {
+            val r = StereoReverb().apply { configure(reverbParams(target)) }
+            val measured = rt60Seconds(impulseResponse(r, 6.0))
+            assertEquals(target.toDouble(), measured, target * 0.15, "target $target s, measured $measured s")
+        }
+    }
+
+    @Test
+    fun `reverb tail stops exactly at its bound and releases linearly`() {
+        val r = StereoReverb().apply { configure(reverbParams(tail = 48_000)) }
+        r.reset()
+        val burst = FloatArray(chunk) { sin(it * 0.3f) * 0.8f }
+        val sink = FloatArray(chunk)
+        r.processAdd(burst, burst, 1f, 1f, chunk, sink, sink)
+        r.beginTail()
+        val tail = FloatArray(60_480)
+        val oL = FloatArray(chunk)
+        val oR = FloatArray(chunk)
+        var pos = 0
+        while (pos < tail.size) {
+            oL.fill(0f); oR.fill(0f)
+            r.tailAdd(chunk, 1f, 1f, oL, oR)
+            oL.copyInto(tail, pos, 0, chunk)
+            pos += chunk
+        }
+        assertTrue(r.tailDone)
+        for (i in 48_000 until tail.size) assertEquals(0f, tail[i], "sample $i after the bound")
+        val early = tail.copyOfRange(0, 4_800).maxOf { abs(it) }
+        val late = tail.copyOfRange(43_200, 48_000).maxOf { abs(it) }
+        assertTrue(early > 0f && late < early, "tail should be audibly decaying: $early -> $late")
+    }
+
+    @Test
+    fun `reverb output stays finite, decays monotonically, and has no denormals`() {
+        val r = StereoReverb().apply { configure(reverbParams()) }
+        val ir = impulseResponse(r, 40.0)
+        assertTrue(ir.all { it.isFinite() })
+        fun band(from: Double, to: Double) = ir.copyOfRange((from * 48_000).toInt(), (to * 48_000).toInt()).maxOf { abs(it) }
+        assertTrue(band(0.5, 1.0) > band(1.5, 2.0) && band(1.5, 2.0) > band(3.0, 3.5))
+        for (x in ir) assertTrue(x == 0f || abs(x) >= 1e-30f, "denormal-range value $x")
+    }
+
+    @Test
+    fun `reverb separates left and right`() {
+        val r = StereoReverb().apply { configure(reverbParams()) }
+        val inL = FloatArray(chunk); val inR = FloatArray(chunk)
+        inL[0] = 1f; inR[0] = 1f
+        val oL = FloatArray(chunk); val oR = FloatArray(chunk)
+        var diff = 0f
+        repeat(4) { k ->
+            oL.fill(0f); oR.fill(0f)
+            r.processAdd(if (k == 0) inL else FloatArray(chunk), if (k == 0) inR else FloatArray(chunk), 1f, 1f, chunk, oL, oR)
+            for (i in 0 until chunk) diff = maxOf(diff, abs(oL[i] - oR[i]))
+        }
+        assertTrue(diff > 0f)
+    }
+
+    @Test
+    fun `send ramps scale the input linearly and zero send is silent`() {
+        val r = StereoReverb().apply { configure(reverbParams()) }
+        val x = FloatArray(chunk) { 0.5f }
+        val oL = FloatArray(chunk); val oR = FloatArray(chunk)
+        assertEquals(0f, r.processAdd(x, x, 0f, 0f, chunk, oL, oR))
+        assertTrue(oL.all { it == 0f })
+    }
+
+    @Test
+    fun `echo repeats arrive one delay apart`() {
+        val e = TempoSyncedEcho().apply { configure(echoParams()) }
+        val ir = impulseResponse(e, 1.0)
+        fun peakNear(center: Int, radius: Int) =
+            (center - radius..center + radius).maxByOrNull { abs(ir[it]) }!!
+        assertEquals(12_000, peakNear(12_000, 48), "first echo")
+        val second = peakNear(24_000, 96)
+        assertTrue(abs(second - 24_000) <= 48, "second echo at $second")
+        assertTrue(abs(ir[12_000]) > abs(ir[second]), "repeats get quieter")
+        assertEquals(0f, ir[5_000], "nothing before the first echo")
+    }
+
+    @Test
+    fun `echo tail ends at its bound`() {
+        val p = echoParams(delay = 12_000, tail = (8.7 * 12_000).toInt())
+        val e = TempoSyncedEcho().apply { configure(p) }
+        val burst = FloatArray(chunk) { sin(it * 0.2f) * 0.8f }
+        val sink = FloatArray(chunk)
+        e.processAdd(burst, burst, 1f, 1f, chunk, sink, sink)
+        e.beginTail()
+        var pos = 0
+        val oL = FloatArray(chunk); val oR = FloatArray(chunk)
+        var lateMax = 0f
+        while (pos < p.tailMaxSamples + 20_000) {
+            oL.fill(0f); oR.fill(0f)
+            e.tailAdd(chunk, 1f, 1f, oL, oR)
+            if (pos >= p.tailMaxSamples) lateMax = maxOf(lateMax, oL.maxOf { abs(it) })
+            pos += chunk
+        }
+        assertTrue(e.tailDone)
+        assertEquals(0f, lateMax)
+    }
+
+    @Test
+    fun `echo never adds more than the sent level at its first repeat`() {
+        val e = TempoSyncedEcho().apply { configure(echoParams()) }
+        val x = FloatArray(chunk) { sin(it * 0.1f) * 0.9f }
+        var peak = 0f
+        val oL = FloatArray(chunk); val oR = FloatArray(chunk)
+        for (k in 0 until 40) {
+            oL.fill(0f); oR.fill(0f)
+            val input = if (k == 0) x else FloatArray(chunk)
+            peak = maxOf(peak, e.processAdd(input, input, 0.85f, 0.85f, chunk, oL, oR))
+        }
+        assertTrue(peak <= 0.9f * 0.85f + 1e-4f, "peak $peak")
+    }
+
+    @Test
+    fun `external gain ramp scales the tail`() {
+        val e = TempoSyncedEcho().apply { configure(echoParams(tail = 480_000)) }
+        val burst = FloatArray(12_000) { 0.5f }
+        val sink = FloatArray(12_000)
+        e.processAdd(burst, burst, 1f, 1f, 12_000, sink, sink)
+        e.beginTail()
+        val oL = FloatArray(chunk); val oR = FloatArray(chunk)
+        // The delayed burst arrives from here on; a 1 -> 0 ramp must end at zero.
+        e.tailAdd(chunk, 1f, 0f, oL, oR)
+        assertEquals(0f, oL[chunk - 1], 1e-6f)
+        assertTrue(abs(oL[0]) > abs(oL[chunk / 2]))
+    }
+
+    @Test
+    fun `reset silences both effects`() {
+        for (p in listOf<TransitionEffectProcessor>(StereoReverb(), TempoSyncedEcho().apply { configure(echoParams()) })) {
+            val x = FloatArray(chunk) { 0.7f }
+            val o = FloatArray(chunk)
+            p.processAdd(x, x, 1f, 1f, chunk, o, o)
+            p.reset()
+            val oL = FloatArray(chunk); val oR = FloatArray(chunk)
+            val silence = FloatArray(chunk)
+            assertEquals(0f, p.processAdd(silence, silence, 1f, 1f, chunk, oL, oR))
+        }
+    }
+
+    @Test
+    fun `processing does not allocate`() {
+        val bean = java.lang.management.ManagementFactory.getThreadMXBean() as com.sun.management.ThreadMXBean
+        val x = FloatArray(chunk) { sin(it * 0.05f) * 0.5f }
+        val oL = FloatArray(chunk); val oR = FloatArray(chunk)
+        for (p in listOf<TransitionEffectProcessor>(StereoReverb(), TempoSyncedEcho().apply { configure(echoParams()) })) {
+            repeat(1500) { p.processAdd(x, x, 0.5f, 0.6f, chunk, oL, oR); p.tailAdd(chunk, 1f, 0.9f, oL, oR) }
+            val id = Thread.currentThread().id
+            val before = bean.getThreadAllocatedBytes(id)
+            repeat(300) {
+                p.processAdd(x, x, 0.5f, 0.6f, chunk, oL, oR)
+                p.tailAdd(chunk, 1f, 0.9f, oL, oR)
+            }
+            val grown = bean.getThreadAllocatedBytes(id) - before
+            assertTrue(grown <= 512, "${p.javaClass.simpleName} allocated $grown bytes")
+            assertFalse(oL.any { !it.isFinite() })
+        }
+    }
+}

@@ -75,9 +75,9 @@ class KeyIntegrationTest {
         try {
             val handler = MixerRestHandler(plugin)
             assertTrue(handler.info().body!!.keyDetectionSupported)
-            val enabled = handler.key(KeyRequest("542599372836438016", true, 1)).body!!
+            val enabled = handler.patch("542599372836438016", MixerPatchRequest(key = KeyPatch(true, 1))).body!!
             assertTrue(enabled.keyDetectionEnabled)
-            assertFalse(enabled.bpmDetectionEnabled)
+            assertEquals("simple", enabled.crossfadeMode)
             assertEquals(5000L, enabled.keyScanMs)
             assertEquals("542599372836438016", enabled.guildId)
             val state = Json.parseToJsonElement(Json.encodeToString(MixerState.serializer(), enabled)).jsonObject
@@ -97,7 +97,7 @@ class KeyIntegrationTest {
             assertEquals("silence", unknown.reason)
             val unknownWire = Json.parseToJsonElement(Json.encodeToString(MixerState.serializer(), unknownState)).jsonObject
             assertEquals("unknown", unknownWire.getValue("nextTrackKey").jsonObject.getValue("type").jsonPrimitive.content)
-            assertNull(handler.key(KeyRequest("542599372836438016", false)).body!!.nextTrackKey)
+            assertNull(handler.patch("542599372836438016", MixerPatchRequest(key = KeyPatch(false))).body!!.nextTrackKey)
             val variants = listOf<TrackKeyResponse>(
                 TrackKeyResponse.Estimated("track", 0, 5000, "G", "minor", 0.7f),
                 TrackKeyResponse.Unknown("track", 0, 5000, "ambiguous_key"),

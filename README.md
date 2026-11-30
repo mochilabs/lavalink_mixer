@@ -11,6 +11,7 @@ A Kotlin plugin for [Lavalink v4](https://github.com/lavalink-devs/Lavalink) tha
 
 - Crossfades with a selectable fade curve (equal power, linear, or s-curve) and server-managed advancement without overlap.
 - An adaptive transition planner that picks one of six strategies per track pair: phrase-matched or short bass swap, beat-matched blend, downbeat cut, filter sweep, or a plain crossfade.
+- An opt-in automix mode that also chooses a volume, EQ, filter, and effect mode (reverb or echo tails) for each pair.
 - Beat matching with 2- to 32-beat fades, temporary tempo adjustment, and recovery to the incoming track's original speed.
 - Bass swaps on a matched 4th-order Linkwitz-Riley crossover, so the two low ends trade places without comb filtering.
 - Transition memory that avoids repeating the same strategy back to back in a guild.
@@ -27,6 +28,7 @@ The plugin requires no Lavalink source changes. Analysis runs in Kotlin/JVM on a
 | --- | --- | --- |
 | REST & WebSocket OpenAPI schema | [openapi.yaml](api/openapi.yaml) | — |
 | Bot integration guide (Protocol v2) | [examples/lavalink-client/README.md](examples/lavalink-client/README.md) | [examples/lavalink-client/README.ko.md](examples/lavalink-client/README.ko.md) |
+| Migrating to crossfade modes and `PATCH /mixer/{guildId}` | [docs/migration.md](docs/migration.md) | [docs/migration.ko.md](docs/migration.ko.md) |
 | Architecture, locks, and mixing graph | [docs/architecture.md](docs/architecture.md) | [docs/architecture.ko.md](docs/architecture.ko.md) |
 | Single-pass analysis pipeline | [docs/analysis-pipeline.md](docs/analysis-pipeline.md) | [docs/analysis-pipeline.ko.md](docs/analysis-pipeline.ko.md) |
 | Build, test matrix, and release workflow | [docs/development.md](docs/development.md) | [docs/development.ko.md](docs/development.ko.md) |
@@ -84,7 +86,8 @@ mixer:
   # Crossfade and initial fade-in
   crossfadeEnabled: true
   crossfadeMs: 5000
-  crossfadeCurve: EQUAL_POWER   # EQUAL_POWER, LINEAR, or S_CURVE
+  crossfadeCurve: EQUAL_POWER   # EQUAL_POWER, LINEAR, or S_CURVE (simple mode only)
+  crossfadeMode: SIMPLE         # SIMPLE or AUTOMIX
   fadeInMs: 300
   handoffBridgeMs: 1500
 
@@ -105,47 +108,65 @@ mixer:
   silenceTailScanMs: 15000
   tailConfirmMs: 1000
 
-  # BPM detection and beat matching
-  bpmDetectionEnabled: false
+  # Tempo analysis and beat matching (used by crossfadeMode: AUTOMIX)
   bpmScanMs: 30000
-  keyDetectionEnabled: false
-  keyScanMs: 30000
-  beatmatchEnabled: false
   maxTempoChange: 0.08
   beatmatchMinConfidence: 0.30
+
+  # Musical key estimation
+  keyDetectionEnabled: false
+  keyScanMs: 30000
 
   # Shared analysis worker pool
   analysisThreads: 2
 ```
 
-Per-guild REST endpoints override the settings listed in the [API tables](#rest-api). Worker count, ducking-ramp duration, and the parallel-overlay limit have no dedicated REST setter. `analysisThreads` is clamped to 1–8, and `maxParallelOverlays` to 1–16.
+`PATCH /mixer/{guildId}` overrides the per-guild settings listed in the [API tables](#rest-api). Worker count, ducking-ramp duration, the parallel-overlay limit, initial fade-in, and the tempo-analysis tuning values (`bpmScanMs`, `maxTempoChange`, `beatmatchMinConfidence`) have no REST setter. `analysisThreads` is clamped to 1–8, and `maxParallelOverlays` to 1–16.
 
-Crossfade defaults to enabled. Silence trimming, normalization, and BPM detection default to disabled because analysis requires extra decoding. Beat matching also defaults to disabled.
+Crossfade defaults to enabled in `simple` mode. Silence trimming and normalization default to disabled, and so does `automix`, because each needs extra decoding of every preloaded track. Gapless advance to a queued next track is always on.
 
 When the incoming track is not a local file, a crossfade ends at least `handoffBridgeMs` before the outgoing track's end. The outgoing audio already mixed after that point plays while the incoming track reopens its stream at the handoff, so a slow source does not cut out. `0` keeps the full window and accepts a short gap on slow sources. It has no REST setter.
 
 ## Transitions and audio processing
 
-### Enable beat matching
+### Enable automix
 
-Beat matching requires crossfade, BPM detection, and beat matching all enabled. `/mixer/bpm` can enable detection and matching together:
+Crossfade has two modes. `simple` is a timed fade with the configured curve. `automix` analyzes tempo, key, and energy of both tracks (one extra decode per preloaded track), beat-matches when the tempos allow it, and chooses how each transition sounds. Switch it with one partial update:
 
 ```http
-POST /mixer/bpm
+PATCH /mixer/123456789012345678
 Authorization: <Lavalink password>
 Content-Type: application/json
 
 {
-	"guildId": "123456789012345678",
-	"enabled": true,
-	"beatmatchEnabled": true,
-	"scanMs": 30000,
-	"maxTempoChange": 0.08,
-	"minConfidence": 0.30
+	"crossfade": { "enabled": true, "durationMs": 6000, "mode": "automix" }
 }
 ```
 
-`/mixer/beatmatch` toggles matching independently and does not enable BPM detection. If crossfade was disabled, enable it through `/mixer/crossfade` as well.
+Automix needs crossfade enabled. Silence removal is independent: `silenceSkip.enabled` works with either mode and, when on, trims the outgoing track's silent tail before the fade window is placed.
+
+| Setting combination | Behavior |
+| --- | --- |
+| Nothing enabled | Gapless advance only |
+| `silenceSkip` only | Gapless advance, silence trimmed |
+| `crossfade` simple | Timed fade with `curve` |
+| `crossfade` automix | Tempo-aware fade with EQ, filter, and effect choices |
+| Either crossfade mode with `silenceSkip` | The same, over the trimmed window |
+
+### How automix shapes a transition
+
+The planner below decides the window, whether the tracks can be tempo-synced, and the handoff. Automix then picks one mode on each of four independent axes for the pair, from tempo confidence, key clash, energy trend, and how abruptly the outgoing track ends:
+
+| Axis | Modes (wire values) |
+| --- | --- |
+| Volume | `smoothCrossfade`, `overlap`, `fadeInFadeOut`, `cutInFadeOut`, `fadeInCutOut` |
+| EQ | `centerBassSwap`, `endBassSwap`, `startBassSwap`, `threeBandFade`, `quickBassCut` |
+| Filter | `none`, `lowpassOut`, `lowpassIn`, `lowpassInLowpassOut`, `lowpassInHighpassOut` |
+| Effect | `none`, `reverbOutCenter`, `reverbCutEnd`, `reverbOutEnd`, `echoHalfCutEnd` |
+
+Longer windows unlock more modes (EQ modes need 2.5 s, three-band fades and dual sweeps 3.5 s, and a window under 2.5 s only gets `quickBassCut`). Some combinations are never chosen, for example a cut-end effect with the `overlap` volume mode, or `threeBandFade` with a low-pass on the incoming track. Each axis remembers the last few picks in the guild, so a repeat is penalized only when a nearly-as-good alternative exists. The choice is fixed once per track pair, so the poll loop cannot reshuffle it. `DOWNBEAT_CUT` keeps its 10 ms bar-line cut and reports `fadeInCutOut` / `quickBassCut` / `none` / `none`.
+
+Reverb and echo tails keep ringing across the handoff to the incoming track and stop when the track changes, playback stops, or the overlap aborts. The `overlapStart` event and the Lavalink log line for each crossfade name the chosen axes and the inputs behind them.
 
 ### How a transition is chosen
 
@@ -205,7 +226,7 @@ The bot owns queue selection. After initial playback starts, the plugin owns adv
 4. The server performs the transition and sends `MixerAdvancedEvent` with `handoffType: "CROSSFADE"` or `"GAPLESS"`.
 5. The bot synchronizes its local queue without starting the same track again.
 
-The prefetch window is `crossfadeMs + 7000` ms. With BPM detection and beat matching enabled, it becomes `crossfadeMs + min(2 * bpmScanMs + 7000, 120000)` ms. Short tracks have a 500 ms settle delay, and reset grace can delay dispatch further.
+The prefetch window is `crossfadeMs + 7000` ms. In automix mode it becomes `crossfadeMs + min(2 * bpmScanMs + 7000, 120000)` ms. Short tracks have a 500 ms settle delay, and reset grace can delay dispatch further.
 
 Use a new key for each logical operation and reuse that key when retrying the same request. The server retains 64 recent operation fingerprints per guild in memory. A retained match returns a duplicate response, while a mismatch returns HTTP 422. Lower epochs return HTTP 409 for new requests; equal epochs are accepted. Reset, eviction, and process restart limit deduplication.
 
@@ -251,13 +272,7 @@ These endpoints do not require `Idempotency-Key`.
 
 | Method | Path | Request |
 | --- | --- | --- |
-| `POST` | `/mixer/crossfade` | `{ guildId, enabled, durationMs?, curve? }`, duration 500–30000 ms, curve `equalPower`/`linear`/`sCurve` |
-| `POST` | `/mixer/fade-in` | `{ guildId, durationMs }`, duration 0–10000 ms |
-| `POST` | `/mixer/bpm` | `{ guildId, enabled, scanMs?, beatmatchEnabled?, maxTempoChange?, minConfidence? }` |
-| `POST` | `/mixer/key` | `{ guildId, enabled, scanMs? }` |
-| `POST` | `/mixer/beatmatch` | `{ guildId, enabled, maxTempoChange?, minConfidence? }` |
-| `POST` | `/mixer/silence` | `{ guildId, enabled, thresholdDb?, minSoundMs?, headScanMs?, tailScanMs?, tailConfirmMs? }` |
-| `POST` | `/mixer/normalization` | `{ guildId, enabled, targetLufs? }` |
+| `PATCH` | `/mixer/{guildId}` | Partial update; every section and field is optional: `{ crossfade?: { enabled?, durationMs?, curve?, mode? }, normalization?: { enabled?, targetLufs? }, silenceSkip?: { enabled?, thresholdDb?, minSoundMs?, headScanMs?, tailScanMs?, tailConfirmMs? }, key?: { enabled?, scanMs? } }`. Duration 500–30000 ms, curve `equalPower`/`linear`/`sCurve`, mode `simple`/`automix`. An empty body or an unknown curve or mode returns 400 and changes nothing. |
 | `POST` | `/mixer/announce` | `{ guildId, identifier?, encodedTrack?, duckLevel?, gain?, mode?, channel? }`, HTTP 202 |
 | `POST` | `/mixer/announce/cancel` | `{ guildId }` |
 | `DELETE` | `/mixer/announce/queue?guildId=...` | Query guild ID |
@@ -270,8 +285,8 @@ Consume these custom messages on the existing Lavalink WebSocket connection:
 // Arm the next track when requested.
 { "op": "mixer", "type": "MixerNeedNextTrackEvent", "guildId": "123", "remainingMs": 12000, "currentTrackEncoded": "..." }
 
-// A beat-matched overlap starts, including its incoming-only recovery period.
-{ "op": "mixer", "type": "overlapStart", "guildId": "123", "crossfadeMs": 4500, "overlapMs": 4000, "recoveryMs": 500, "handoffInMs": 4500, "incomingStartMs": 13520, "beatMatched": true, "fadeBeats": 8, "targetBpm": 120.0, "rateRatio": 1.016, "transitionKind": "beat_matched", "track": { "identifier": "next-track", "title": "Next track" } }
+// An automix overlap starts, including its incoming-only recovery period and the chosen axes.
+{ "op": "mixer", "type": "overlapStart", "guildId": "123", "crossfadeMs": 4500, "overlapMs": 4000, "recoveryMs": 500, "handoffInMs": 4500, "incomingStartMs": 13520, "beatMatched": true, "mode": "automix", "axes": { "volume": "smoothCrossfade", "eq": "centerBassSwap", "filter": "none", "effect": "reverbOutEnd" }, "axesReason": "F=4000ms sync=true clash=false rising=false falling=false hardEnd=false beatSure=true noData=false", "axesScore": 0.55, "fadeBeats": 8, "targetBpm": 120.0, "rateRatio": 1.016, "transitionKind": "beat_matched", "track": { "identifier": "next-track", "title": "Next track" } }
 
 // Sync the local queue. Playback has already advanced.
 { "op": "mixer", "type": "MixerAdvancedEvent", "guildId": "123", "epoch": 2, "encodedTrack": "...", "handoffType": "CROSSFADE", "handoffId": "550e8400-e29b-41d4-a716-446655440000" }
@@ -305,19 +320,20 @@ Use `GET /mixer/state?guildId=...` while testing:
 - Check `mixerFilterActive`, `nextTrackIdentifier`, and `subTrackIdentifier` when overlap audio is missing.
 - Check `state`, `lastKnownEpoch`, `hasNext`, and `analysisState` when queue ownership or analysis appears stalled. `analysisState` reflects an active scan or the next-track slot. `ready` does not guarantee that BPM grids are available.
 - Check `transitionKind`, `decisionReason`, and `crossfadeHandoffInMs` for the latest transition decision and active handoff timing. `beat_matched` describes a selected plan, so also inspect completion events for fallback.
+- Check `crossfadeMode` for the configured mode and `currentTransition` for the volume, EQ, filter, and effect modes of the automix transition running now (null while idle or in simple mode).
 - Check `currentTrackBpmIdentifier` against the confirmed current track before displaying `currentTrackBpm`. BPM and gain values can be unknown while analysis is pending or disabled.
 
 `POST /mixer/analyze` optionally pre-warms enabled silence, BPM, key, and transition feature caches for a seekable candidate in a single track open. HTTP `202` means the request was accepted, not finished. For seekable tracks up to 10 minutes with silence or BPM enabled, that sequential single pass computes normalization loudness as well (`shouldWarmNormFor`), so later arming requires zero additional track opens. Analysis remains completely isolated from live main and secondary playback.
 
 ## Musical key estimation
 
-Enable key analysis independently of BPM and beat matching:
+Enable key analysis independently of the crossfade mode:
 
 ```http
-POST /mixer/key
+PATCH /mixer/123456789012345678
 Content-Type: application/json
 
-{"guildId":"123456789012345678","enabled":true,"scanMs":30000}
+{"key":{"enabled":true,"scanMs":30000}}
 ```
 
 `GET /mixer/info` advertises `keyDetectionSupported: true`. Read

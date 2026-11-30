@@ -62,6 +62,7 @@ class MixerFilter(
     private val sweepFilterL = PcmBiquadFilter()
     private val sweepFilterR = PcmBiquadFilter()
     private var lastRecipe: TransitionRecipe? = null
+    private val automix = AutomixChainProcessor()
     // Allocated once: the last ~100ms of main PCM replayed through crossoverMain at recipe activation.
     private val preRollFrames = arrayOf(FloatArray(PRE_ROLL_SAMPLES), FloatArray(PRE_ROLL_SAMPLES))
 
@@ -116,7 +117,9 @@ class MixerFilter(
         val recipe = mixer.activeRecipe
         if (recipe !== lastRecipe) {
             lastRecipe = recipe
+            mixer.effectBus.onRecipe(recipe, mixer.mainTrack())
             if (recipe != null) {
+                if (recipe.axes != null) automix.onRecipe(recentMain)
                 // recentMain still holds main PCM up to the previous chunk (this chunk is written below),
                 // so replaying its tail leaves the crossover state continuous with this chunk.
                 crossoverMain.reset()
@@ -136,7 +139,7 @@ class MixerFilter(
         val currentSample = mixer.xfadeRecipeSampleAt(endChainSample)
 
         recentMain.write(input[0], if (input.size > 1) input[1] else input[0], offset, length)
-        if (isRecipeActive) {
+        if (isRecipeActive && recipe.axes == null) {
             val mainCutoffHz = recipe.filterCutoffAt(TrackTarget.OUTGOING, currentSample)
             if (mainCutoffHz != null) {
                 sweepFilterL.setHighPass(48000, mainCutoffHz)
@@ -147,7 +150,8 @@ class MixerFilter(
                 }
             }
         }
-        if (!isRecipeActive && gains.main >= 0.999f && gains.sub <= 0.001f && parallels.isEmpty()) return // idle passthrough
+        val busIdle = mixer.effectBus.isIdle
+        if (!isRecipeActive && busIdle && gains.main >= 0.999f && gains.sub <= 0.001f && parallels.isEmpty()) return // idle passthrough
         if (!isRecipeActive && gains.sub <= 0.001f && parallels.isEmpty()) {
             // Main-only (fade-in/mask/duck release): scale in place, no sub buffer.
             if (gains.main < 0.999f) {
@@ -159,6 +163,7 @@ class MixerFilter(
                     }
                 }
             }
+            if (!busIdle) addEffectTail(mixer, input, offset, length)
             return
         }
 
@@ -230,6 +235,15 @@ class MixerFilter(
             }
         }
 
+        if (recipe != null && recipe.axes != null && input.size >= 2) {
+            val chunkStart = mixer.xfadeRecipeSampleAt(endChainSample - length)
+            automix.process(
+                recipe, chunkStart, currentSample, gains, input, sub, offset, length,
+                parallel, mixer.effectBus, mixer.mainTrack(),
+            )
+            return
+        }
+
         val doBassProcessing = isRecipeActive && (
             recipe.strategy == TransitionStrategy.PHRASE_MATCHED_BASS_SWAP ||
             recipe.strategy == TransitionStrategy.SHORT_BASS_SWAP ||
@@ -293,6 +307,7 @@ class MixerFilter(
                     channel[i] = softLimit(sum)
                 }
             }
+            if (!busIdle) addEffectTail(mixer, input, offset, length)
             return
         }
 
@@ -305,6 +320,27 @@ class MixerFilter(
                 if (parallel != null) sum += parallel[c][i - offset]
                 channel[i] = softLimit(sum)
             }
+        }
+        if (!busIdle) addEffectTail(mixer, input, offset, length)
+    }
+
+    /**
+     * Adds the effect bus's ringing tail to a chunk the simple path just mixed. The tail outlives the
+     * recipe that made it (and the filter that started it), so every feeder chain checks the bus.
+     */
+    private fun addEffectTail(mixer: GuildMixer, input: Array<FloatArray>, offset: Int, length: Int) {
+        val bus = mixer.effectBus
+        val track = mixer.mainTrack()
+        var done = 0
+        while (done < length) {
+            val n = minOf(TransitionEffectBus.MAX_BLOCK, length - done)
+            bus.process(null, null, 0L, 0L, n, track)
+            for (c in input.indices) {
+                val channel = input[c]
+                val wet = bus.wet[minOf(c, 1)]
+                for (i in 0 until n) channel[offset + done + i] = softLimit(channel[offset + done + i] + wet[i])
+            }
+            done += n
         }
     }
 
@@ -348,7 +384,7 @@ class MixerFilter(
      * correlated full-scale sources sum to ~1.414x at the midpoint — the
      * old hard clamp flattened that into a square wave (the clipping).
      *
-     * The curve is identity up to [SOFT_LIMIT_THRESHOLD] so normal audio is
+     * The curve is identity up to [SOFT_LIMIT_KNEE] so normal audio is
      * untouched; only the excursion past the threshold is compressed, smoothly
      * and monotonically toward ±1 with no discontinuity. The knee starts just
      * below full scale because a limiter that is exactly unity AT 1.0 has no
@@ -357,13 +393,7 @@ class MixerFilter(
      * hair (0.9 stays 0.9, full scale is pulled to ~0.95, a 1.414 sum to
      * ~0.98) — inaudible, and only ever active during an overlap.
      */
-    private fun softLimit(sample: Float): Float {
-        val a = abs(sample)
-        if (a <= SOFT_LIMIT_THRESHOLD) return sample
-        val x = (a - SOFT_LIMIT_THRESHOLD) / (1f - SOFT_LIMIT_THRESHOLD)
-        val limited = SOFT_LIMIT_THRESHOLD + (1f - SOFT_LIMIT_THRESHOLD) * (x / (1f + x))
-        return if (sample >= 0f) limited else -limited
-    }
+    private fun softLimit(sample: Float): Float = softLimitSample(sample)
 
     companion object {
         private val log = LoggerFactory.getLogger(MixerFilter::class.java)
@@ -372,9 +402,6 @@ class MixerFilter(
 
         /** 100ms at 48kHz: enough for the 200Hz LR4 crossover state to settle. */
         private const val PRE_ROLL_SAMPLES = 4800
-
-        /** Knee start; audio below this passes through bit-identically. */
-        private const val SOFT_LIMIT_THRESHOLD: Float = 0.9f
 
         @Volatile
         private var lastWarn: Long = 0L

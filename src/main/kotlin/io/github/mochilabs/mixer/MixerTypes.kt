@@ -3,7 +3,32 @@ package io.github.mochilabs.mixer
 import com.sedmelluq.discord.lavaplayer.player.AudioPlayer
 import com.sedmelluq.discord.lavaplayer.track.AudioTrack
 
-data class Gains(val main: Float, val sub: Float)
+/**
+ * Per-chunk gains. [main] and [sub] are the products the simple mix path uses;
+ * the automix chain needs the fader (fade/duck) and normalization parts apart
+ * because the dry cut and the effect send sit between them.
+ */
+data class Gains(
+    val main: Float,
+    val sub: Float,
+    val mainFader: Float = main,
+    val mainNorm: Float = 1f,
+    val subFader: Float = sub,
+    val subNorm: Float = 1f,
+)
+
+/**
+ * How a crossfade is built. [SIMPLE] is a plain timed fade; [AUTOMIX] reads tempo, key, and
+ * energy of both tracks, beat-matches when it can, and picks volume/EQ/filter/effect modes per pair.
+ */
+enum class CrossfadeMode(val wireName: String) {
+    SIMPLE("simple"),
+    AUTOMIX("automix");
+
+    companion object {
+        fun fromWire(raw: String): CrossfadeMode? = entries.firstOrNull { it.wireName.equals(raw, ignoreCase = true) }
+    }
+}
 
 enum class PlaybackState { IDLE, PLAYING, ARMED, NO_NEXT }
 

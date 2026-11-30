@@ -16,17 +16,18 @@ info:
        Keep the mixer entry and any other desired filters on later updates,
        because updating filters replaces the player's filter configuration.
        Without this filter, mixer effects are not applied; ordinary main audio can still play.
-    2. Optionally tune per-guild behavior: POST /mixer/crossfade,
-       POST /mixer/fade-in, POST /mixer/normalization, POST /mixer/silence,
-       POST /mixer/bpm and POST /mixer/beatmatch.
-       Beat-matched AutoMix requires crossfadeEnabled, bpmDetectionEnabled,
-       and beatmatchEnabled. BPM detection and beat matching default to off.
-       POST /mixer/bpm can enable detection and beat matching together.
-       POST /mixer/beatmatch does not enable BPM detection.
+    2. Optionally tune per-guild behavior with one partial update,
+       PATCH /mixer/{guildId}, which takes crossfade, normalization,
+       silenceSkip, and key sections. Gapless playback to a queued next track
+       is always on. Crossfade has two modes: `simple` (a timed fade, the
+       default) and `automix`, which analyzes tempo, key, and energy of both
+       tracks, beat-matches when it can, and picks a volume, EQ, filter, and
+       effect mode per pair. Automix needs crossfade enabled and costs one
+       extra analysis decode per preloaded track.
     3. Track transitions are driven by the server: the plugin fires
-       `MixerNeedNextTrackEvent` when crossfadeMs + 7s remain, or earlier when
-       BPM detection and beat matching are enabled (crossfadeMs plus up to
-       120s based on the configured BPM scan window). The client
+       `MixerNeedNextTrackEvent` when crossfadeMs + 7s remain, or earlier in
+       automix mode (crossfadeMs plus up to 120s based on the configured BPM
+       scan window). The client
        MUST respond by POSTing to `queue/arm` with the next track and the
        expected monotonic epoch. If the user changes the queue, the client
        sends `queue/invalidate`. On explicit user stops/skips, the client
@@ -79,8 +80,11 @@ info:
       - A user or admin stop/skip command has executed on the engine.
     - `{"op":"mixer","type":"overlapStart","guildId":"<id>","crossfadeMs":<ms>,
        "handoffInMs":<ms>,"incomingStartMs":<ms>,"beatMatched":<bool>,"fadeBeats":<n>,"targetBpm":<bpm>,"rateRatio":<ratio>,
-       "fallbackReason":"...","track":{"identifier":"...","title":"..."}}`
-      - an overlap (crossfade) armed; `track` is the incoming track.
+       "mode":"simple"|"automix","axes":{"volume":"...","eq":"...","filter":"...","effect":"..."},
+       "axesReason":"...","axesScore":<n>,"fallbackReason":"...","track":{"identifier":"...","title":"..."}}`
+      - an overlap (crossfade) armed; `track` is the incoming track. In automix mode `axes` names
+        the volume, EQ, filter, and effect modes chosen for this pair, with the inputs that drove the
+        choice in `axesReason`; simple fades carry only `mode`.
     - `{"op":"mixer","type":"overlapEnd","guildId":"<id>","reason":"handoff"|"aborted",
        "beatMatched":<bool>,"fallbackReason":"...","detail":"<abort reason, when aborted>",
        "track":{"identifier":"...","title":"..."}}`
@@ -268,7 +272,15 @@ components:
           type: string
           enum: [equalPower, linear, sCurve]
           description: Fade shape of planned crossfades. The filter-sweep transition keeps its own linear ramps.
-        fadeInMs: { type: integer, format: int64 }
+        crossfadeMode:
+          type: string
+          enum: [simple, automix]
+          description: "`simple` is a timed fade with crossfadeCurve. `automix` reads tempo, key, and energy, beat-matches when it can, and chooses volume, EQ, filter, and effect modes per transition; crossfadeCurve does not apply to it."
+        currentTransition:
+          oneOf:
+            - { type: 'null' }
+            - { $ref: '#/components/schemas/CurrentTransition' }
+          description: Axes of the automix transition running now; null while none runs and for simple fades.
         duckLevel: { type: number, format: float }
         normalizationEnabled: { type: boolean }
         silenceEnabled: { type: boolean }
@@ -305,7 +317,6 @@ components:
           format: float
           description: Gain of the queued next track from its full or provisional loudness; null while unknown.
         nextTrackGainDb: { type: [number, 'null'], format: float }
-        bpmDetectionEnabled: { type: boolean }
         keyDetectionEnabled: { type: boolean }
         keyScanMs: { type: integer, format: int64, minimum: 5000, maximum: 60000 }
         currentTrackKey:
@@ -340,34 +351,82 @@ components:
         nextTrackBpmConfidence:
           type: [number, 'null']
           format: float
-        beatmatchEnabled: { type: boolean }
-        maxTempoChange: { type: number, format: float, minimum: 0, maximum: 0.12 }
-        beatmatchMinConfidence: { type: number, format: float, minimum: 0, maximum: 1 }
         lastKnownEpoch:
           type: integer
           format: int64
           description: The latest accepted client epoch for this guild's state machine (0 if untouched).
-    CrossfadeRequest:
+    MixerPatchRequest:
       type: object
-      required: [guildId, enabled]
+      minProperties: 1
+      description: >-
+        Partial update of a guild's settings. Every section and field is optional; only what is
+        present changes. All values are validated before any is applied, so a rejected request
+        changes nothing. An empty body returns 400. Changes apply to transitions planned afterwards.
       properties:
-        guildId: { type: string }
-        enabled: { type: boolean }
+        crossfade: { $ref: '#/components/schemas/CrossfadePatch' }
+        normalization: { $ref: '#/components/schemas/NormalizationPatch' }
+        silenceSkip: { $ref: '#/components/schemas/SilenceSkipPatch' }
+        key: { $ref: '#/components/schemas/KeyPatch' }
+    CrossfadePatch:
+      type: object
+      properties:
+        enabled: { type: [boolean, 'null'] }
         durationMs: { type: [integer, 'null'], format: int64, description: "Clamped to [500, 30000] ms when supplied." }
         curve:
           type: [string, 'null']
           description: >-
-            Fade shape: `equalPower` (default; constant total power, both tracks stay loud
-            through most of the fade), `linear`, or `sCurve` (each track stays near its
-            start level longer, so the loud overlap is shortest). Case and separators are
-            ignored (`s-curve`, `S_CURVE`). Omitted keeps the current curve; an unknown
-            name returns 400 and changes nothing. Applies to crossfades planned after the call.
-    FadeInRequest:
+            Fade shape for `simple` mode: `equalPower` (default), `linear`, or `sCurve`. Case and
+            separators are ignored (`s-curve`, `S_CURVE`). Omitted keeps the current curve; an unknown
+            name returns 400. Automix shapes its own curves and ignores it.
+        mode:
+          type: [string, 'null']
+          enum: [simple, automix, null]
+          description: >-
+            `simple` (default) or `automix`. Automix analyzes tempo, key, and energy of each preloaded
+            track (one extra decode per track), beat-matches when tempos are compatible, and picks a
+            volume, EQ, filter, and effect mode for every transition. Omitted keeps the current mode;
+            an unknown value returns 400.
+    NormalizationPatch:
       type: object
-      required: [guildId, durationMs]
       properties:
-        guildId: { type: string }
-        durationMs: { type: integer, format: int64, description: "Clamped to [0, 10000] ms; zero disables fade-in." }
+        enabled: { type: [boolean, 'null'] }
+        targetLufs:
+          type: [number, 'null']
+          format: float
+          description: Target loudness in LUFS (default -14.0). Clamped to [-30.0, -6.0].
+    SilenceSkipPatch:
+      type: object
+      description: Leading/trailing silence removal.
+      properties:
+        enabled: { type: [boolean, 'null'] }
+        thresholdDb: { type: [number, 'null'], format: float, description: "Clamped to [-90, -20] dB when supplied." }
+        minSoundMs: { type: [integer, 'null'], format: int64, description: "Clamped to [20, 2000] ms when supplied." }
+        headScanMs: { type: [integer, 'null'], format: int64, description: "Clamped to [1000, 60000] ms when supplied." }
+        tailScanMs: { type: [integer, 'null'], format: int64, description: "Clamped to [1000, 60000] ms when supplied." }
+        tailConfirmMs: { type: [integer, 'null'], format: int64, description: "Clamped to [300, 10000] ms when supplied." }
+    KeyPatch:
+      type: object
+      properties:
+        enabled: { type: [boolean, 'null'], description: "Opt-in major/minor key estimation, independent of crossfade mode. Default false." }
+        scanMs:
+          type: [integer, 'null']
+          format: int64
+          description: Head window length, default 30000 ms. Clamped to [5000, 60000]. Omission preserves the setting.
+    CurrentTransitionAxes:
+      type: object
+      required: [volume, eq, filter, effect]
+      properties:
+        volume: { type: string, enum: [smoothCrossfade, overlap, fadeInFadeOut, cutInFadeOut, fadeInCutOut] }
+        eq: { type: string, enum: [centerBassSwap, endBassSwap, startBassSwap, threeBandFade, quickBassCut] }
+        filter: { type: string, enum: [none, lowpassOut, lowpassIn, lowpassInLowpassOut, lowpassInHighpassOut] }
+        effect: { type: string, enum: [none, reverbOutCenter, reverbCutEnd, reverbOutEnd, echoHalfCutEnd] }
+    CurrentTransition:
+      allOf:
+        - $ref: '#/components/schemas/CurrentTransitionAxes'
+        - type: object
+          required: [mode]
+          properties:
+            mode: { type: string, const: automix }
     AnnounceRequest:
       description: Provide a nonblank identifier or encodedTrack. Encoded track takes precedence; loading occurs when the queued item starts.
       type: object
@@ -405,37 +464,6 @@ components:
       required: [guildId]
       properties:
         guildId: { type: string }
-    SilenceRequest:
-      type: object
-      required: [guildId, enabled]
-      properties:
-        guildId: { type: string }
-        enabled: { type: boolean }
-        thresholdDb: { type: [number, 'null'], format: float, description: "Clamped to [-90, -20] dB when supplied." }
-        minSoundMs: { type: [integer, 'null'], format: int64, description: "Clamped to [20, 2000] ms when supplied." }
-        headScanMs: { type: [integer, 'null'], format: int64, description: "Clamped to [1000, 60000] ms when supplied." }
-        tailScanMs: { type: [integer, 'null'], format: int64, description: "Clamped to [1000, 60000] ms when supplied." }
-        tailConfirmMs: { type: [integer, 'null'], format: int64, description: "Clamped to [300, 10000] ms when supplied." }
-    NormalizationRequest:
-      type: object
-      required: [guildId, enabled]
-      properties:
-        guildId: { type: string }
-        enabled: { type: boolean }
-        targetLufs:
-          type: [number, 'null']
-          format: float
-          description: Target loudness in LUFS (default -14.0). Clamped to [-30.0, -6.0].
-    KeyRequest:
-      type: object
-      required: [guildId, enabled]
-      properties:
-        guildId: { type: string }
-        enabled: { type: boolean, description: "Opt-in major/minor key estimation, independent of BPM and beat matching. Default false." }
-        scanMs:
-          type: [integer, 'null']
-          format: int64
-          description: Head window length, default 30000 ms. Clamped to [5000, 60000]. Omission preserves the setting.
     TrackKey:
       description: Local chroma/profile estimate for the reported head window, not a verified whole-song key. Confidence is a heuristic score, not a calibrated probability. Enharmonic spellings use flats.
       oneOf:
@@ -459,45 +487,6 @@ components:
             reason:
               type: string
               enum: [empty_audio, short_window, silence, no_tonal_energy, ambiguous_chroma, ambiguous_key]
-    BpmRequest:
-      type: object
-      required: [guildId, enabled]
-      properties:
-        guildId: { type: string }
-        enabled:
-          type: boolean
-          description: Enable BPM analysis. Defaults to false for a new mixer.
-        scanMs:
-          type: [integer, 'null']
-          format: int64
-          description: Head and tail window length for tempo analysis (default 30000). Clamped to [5000, 60000].
-        beatmatchEnabled:
-          type: [boolean, 'null']
-          description: Optional beat-matching toggle. Omission preserves the current setting. Crossfade must also be enabled.
-        maxTempoChange:
-          type: [number, 'null']
-          format: float
-          description: Maximum absolute deviation of the tempo ratio from 1.0. Default 0.08, clamped to [0, 0.12].
-        minConfidence:
-          type: [number, 'null']
-          format: float
-          description: Minimum confidence required for both beat grids. Default 0.30, clamped to [0, 1].
-    BeatmatchRequest:
-      type: object
-      required: [guildId, enabled]
-      properties:
-        guildId: { type: string }
-        enabled:
-          type: boolean
-          description: Enable beat matching. Defaults to false for a new mixer. Does not change BPM detection or crossfade settings.
-        maxTempoChange:
-          type: [number, 'null']
-          format: float
-          description: Maximum absolute deviation of the tempo ratio from 1.0. Default 0.08, clamped to [0, 0.12].
-        minConfidence:
-          type: [number, 'null']
-          format: float
-          description: Minimum confidence required for both beat grids. Default 0.30, clamped to [0, 1].
     EventTrack:
       type: object
       required: [identifier, title]
@@ -523,8 +512,7 @@ components:
         Diagnostic string, not a closed enum. Missing analysis never blocks playback.
         A native failure after overlapStart can change the outcome reported by overlapEnd.
       examples:
-        - beatmatch_disabled
-        - bpm_disabled
+        - simple_mode
         - missing_incoming_track
         - incoming_unseekable
         - missing_outgoing_grid
@@ -589,6 +577,12 @@ components:
             overlapMs: { type: integer, format: int64, description: Duration of the two-track gain fade. }
             recoveryMs: { type: integer, format: int64, description: Incoming-only tempo recovery after the outgoing gain reaches zero. }
             beatMatched: { type: boolean }
+            mode: { type: string, enum: [simple, automix], description: "How this transition was built." }
+            axes:
+              description: Present in automix mode (a downbeat cut reports its fixed fadeInCutOut / quickBassCut / none / none).
+              $ref: '#/components/schemas/CurrentTransitionAxes'
+            axesReason: { type: string, description: "Inputs behind the axis choice (window length, sync, key clash, energy trend, hard end, beat confidence)." }
+            axesScore: { type: number, description: "Score of the chosen combination; diagnostic only." }
             fadeBeats:
               type: integer
               minimum: 0
@@ -864,39 +858,39 @@ paths:
               schema: { $ref: '#/components/schemas/MixerState' }
         '400': { description: "Invalid guild ID or request parameters; error body is provided by the host framework." }
 
-  /mixer/crossfade:
-    post:
-      operationId: setCrossfade
-      summary: Configure overlap crossfade
+  /mixer/{guildId}:
+    patch:
+      operationId: patchSettings
+      summary: Update per-guild settings
+      description: |
+        One partial update for crossfade, normalization, silence skipping, and key detection.
+        Send only the sections and fields to change; everything is validated before anything is applied.
+        No Idempotency-Key or epoch is required. Configuration success does not mean analysis has finished.
+        Enable `silenceSkip`, `key`, or automix before arming tracks so analysis has time to run.
+        In automix mode crossfade must be enabled, tempo analysis starts for preloaded tracks, and
+        `crossfade.curve` is ignored. Missing or low-confidence tempo, or tempos too far apart, fall back
+        to an unsynced transition that still gets an EQ, filter, and effect choice; overlap events report
+        the chosen axes.
+      parameters:
+        - name: guildId
+          in: path
+          required: true
+          schema: { type: string }
       requestBody:
         required: true
         content:
           application/json:
-            schema: { $ref: '#/components/schemas/CrossfadeRequest' }
+            schema: { $ref: '#/components/schemas/MixerPatchRequest' }
+            example:
+              crossfade: { enabled: true, durationMs: 6000, mode: automix }
+              silenceSkip: { enabled: true }
       responses:
         '200':
           description: Updated state
           content:
             application/json:
               schema: { $ref: '#/components/schemas/MixerState' }
-        '400': { description: "Invalid guild ID or request parameters; error body is provided by the host framework." }
-
-  /mixer/fade-in:
-    post:
-      operationId: setFadeIn
-      summary: Configure fade-in on track start
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: '#/components/schemas/FadeInRequest' }
-      responses:
-        '200':
-          description: Updated state
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/MixerState' }
-        '400': { description: "Invalid guild ID or request parameters; error body is provided by the host framework." }
+        '400': { description: "Empty body, unknown curve or mode, or invalid guild ID; error body is provided by the host framework." }
 
   /mixer/announce:
     post:
@@ -952,126 +946,4 @@ paths:
       responses:
         '204': { description: "Sequential overlay stopped" }
         '404': { description: "No active sequential overlay" }
-        '400': { description: "Invalid guild ID or request parameters; error body is provided by the host framework." }
-
-  /mixer/normalization:
-    post:
-      operationId: setNormalization
-      summary: Configure EBU R128 volume normalization
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: '#/components/schemas/NormalizationRequest' }
-      responses:
-        '200':
-          description: Updated state
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/MixerState' }
-        '400': { description: "Invalid guild ID or request parameters; error body is provided by the host framework." }
-
-  /mixer/silence:
-    post:
-      summary: Configure leading/trailing silence skipping
-      description: |
-        Silence skipping defaults to disabled. Enable it with `enabled: true`;
-        seekable queued and currently playing tracks are analyzed off the live
-        audio path. If analysis is unavailable, realtime PCM detection waits for
-        confirmed silence in the configured tail window before advancing. The
-        default threshold is -60 dB and tail confirmation is 1000 ms.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: '#/components/schemas/SilenceRequest' }
-      responses:
-        '200':
-          description: Updated state
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/MixerState' }
-        '400': { description: "Invalid guild ID or request parameters; error body is provided by the host framework." }
-
-  /mixer/bpm:
-    post:
-      operationId: setBpmDetection
-      summary: Configure tempo (BPM) detection for preloaded tracks
-      description: |
-        Enable before arming tracks to allow time for analysis. Set enabled and
-        beatmatchEnabled to true to enable analysis and beat matching together.
-        Crossfade must also be enabled. This endpoint does not require an
-        Idempotency-Key. Configuration success does not mean beat grids are ready.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: '#/components/schemas/BpmRequest' }
-            example:
-              guildId: '123456789012345678'
-              enabled: true
-              beatmatchEnabled: true
-              scanMs: 30000
-              maxTempoChange: 0.08
-              minConfidence: 0.30
-      responses:
-        '200':
-          description: Updated state
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/MixerState' }
-        '400': { description: "Invalid guild ID or request parameters; error body is provided by the host framework." }
-
-  /mixer/key:
-    post:
-      operationId: setKeyDetection
-      summary: Configure musical key estimation independently of BPM
-      description: |
-        Enables bounded head-window analysis for seekable, known-length tracks.
-        Current and queued tracks are analyzed in the background. Matching BPM
-        head scans reuse decoded PCM; different window sizes can require another
-        decode. No Idempotency-Key is required. Read currentTrackKey and
-        nextTrackKey from /mixer/state. Null means no completed result is available;
-        type=unknown is a completed ambiguous or non-tonal result and is cached.
-        Successful configuration does not mean analysis has finished. Cache keys
-        are track identifiers, so changing scanMs does not invalidate cached keys.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: '#/components/schemas/KeyRequest' }
-            example: { guildId: '123456789012345678', enabled: true, scanMs: 30000 }
-      responses:
-        '200':
-          description: Updated state
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/MixerState' }
-        '400': { description: Invalid guild ID or request parameters }
-
-  /mixer/beatmatch:
-    post:
-      operationId: setBeatmatch
-      summary: Configure beat-matched automix
-      description: |
-        Changes beat-matching settings without changing BPM detection or crossfade.
-        Both must be enabled separately. This endpoint does not require an
-        Idempotency-Key. Missing grids, low confidence, or incompatible tempos
-        use an ordinary crossfade with the configured curve when available. Missing or unknown
-        analysis features retain the configured crossfade duration, bounded by
-        available outgoing content; they do not impose a fixed 1.5-second cap.
-        Overlap events report
-        beatMatched and fallbackReason, including bpm_disabled when analysis is off.
-        If crossfade cannot be planned, the existing non-overlap advance path remains.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: '#/components/schemas/BeatmatchRequest' }
-      responses:
-        '200':
-          description: Updated state
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/MixerState' }
         '400': { description: "Invalid guild ID or request parameters; error body is provided by the host framework." }

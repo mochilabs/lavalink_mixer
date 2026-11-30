@@ -2,7 +2,7 @@
 
 This repository builds a Lavalink v4 plugin in Kotlin. It mixes a secondary
 audio source into the main player's PCM for crossfades and announcements.
-It also supports silence trimming, loudness normalization, and beat matching.
+It also supports silence trimming, loudness normalization, and an automix crossfade mode with beat matching and transition effects.
 
 ## Start here
 
@@ -15,7 +15,8 @@ It also supports silence trimming, loudness normalization, and beat matching.
 
 Treat executable code and tests as evidence of current behavior. The dated
 document under `docs/plans/` is a design plan, not an implementation checklist.
-Beat matching already exists.
+Automix (`crossfade.mode = automix`: beat matching plus volume, EQ, filter, and effect modes)
+already exists and replaced the old beat-match flags; `simple` mode keeps the plain fade.
 
 ## Find the implementation
 

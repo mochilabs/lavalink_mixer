@@ -43,6 +43,8 @@
 | 무음 검출 및 트림 경계 | `SilenceAnalyzerTest`, `TailCutDeciderTest`, `TrimTransitionTest` |
 | 음량 정규화 | `NormalizationGainTest`, `NormalizationBaselineTest`, `NormalizationIntegrationTest` |
 | BPM, 비트 매칭, Adaptive Automix, DSP | `RealFftTest`, `BpmDetectorTest`, `BpmPrecisionTest`, `BpmGridTest`, `BpmIntegrationTest`, `BpmOctaveTest`, `DownbeatDetectorTest`, `PhraseDetectionTest`, `BeatMatchIntegrationTest`, `BeatMatchOutputTest`, `TempoStretcherTest`, `LinkedTimescaleFilterTest`, `TempoEnvelopeTest`, `AdaptiveRecoveryIntegrationTest`, `AdaptiveRuntimeTest`, `AdaptiveTransitionRaceTest`, `TransitionFeaturesTest`, `AdaptiveTransitionPlannerTest`, `AutomixBoundaryMatrixTest`, `TransitionRecipeTest`, `TransitionMemoryTest`, `BassSwapIntegrationTest`, `CrossoverLR4Test` |
+| 오토믹스 축·레시피·이펙트 | `AutomixRecipeBuilderTest`, `AutomixAxisSelectorTest`, `AutomixPlanningTest`, `Crossover3BandLR4Test`, `TransitionEffectsDspTest`, `TransitionEffectBusTest`, `MixerFilterAutomixTest`, `TransitionRecipeAutomixLookupTest` |
+| simple 모드 출력의 비트 동일 유지 | `SimpleModeGoldenTest` (의도했을 때만 `GOLDEN_UPDATE=1 ./gradlew test --tests '*SimpleModeGoldenTest'`로 `src/test/resources/golden/simple-mode.txt` 갱신) |
 
 ### 테스트 작성 시 주의사항
 
@@ -64,6 +66,7 @@
 
 ### 전환 로그 확인
 
+전환이 시작될 때 남는 INFO 한 줄은 `mode=simple` 또는 `mode=automix`로 끝납니다. 오토믹스에서는 `axes=volume/eq/filter/effect`가 고른 모드를, `axesReason={...}`이 선택의 근거 입력을, `axesScore`가 진단용 점수를 보여 줍니다.
 전환 의사결정(`strategy=`, 계획에 고정된 페이드 커브 `curve=`, 신뢰도 지표, `overlapEnd` 폴백 사유 등)을 상세히 추적하려면 Lavalink 로깅 설정에서 `GuildMixer` 레벨을 `DEBUG`로 높입니다.
 
 ```yaml

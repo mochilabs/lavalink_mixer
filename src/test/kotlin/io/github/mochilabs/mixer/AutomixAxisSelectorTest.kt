@@ -1,0 +1,272 @@
+package io.github.mochilabs.mixer
+
+import com.sedmelluq.discord.lavaplayer.track.AudioTrack
+import java.lang.reflect.Proxy
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotSame
+import kotlin.test.assertSame
+import kotlin.test.assertTrue
+
+class AutomixAxisSelectorTest {
+    private val none = AxisHistory.EMPTY
+
+    private fun grid(bpm: Float = 120f, conf: Float = 0.9f) = ExtendedBeatGrid(bpm, 0L, conf)
+
+    private fun feat(rms: Float, endRms: Float = 0f, key: KeyEstimate = KeyEstimate.Unknown("test")) = TransitionFeatures(
+        windowStartMs = 0L, windowEndMs = 30_000L, rms = rms, rhythmicStability = 0.8f, key = key,
+        candidates = emptyList(), endRms = endRms,
+    )
+
+    private fun inputs(
+        fadeMs: Long = 5000L,
+        base: TransitionStrategy? = TransitionStrategy.ABSOLUTE_FALLBACK,
+        outGrid: ExtendedBeatGrid? = grid(),
+        inGrid: ExtendedBeatGrid? = grid(),
+        out: TransitionFeatures? = feat(0.2f),
+        inc: TransitionFeatures? = feat(0.2f),
+    ) = SelectorInputs(fadeMs, base, outGrid, inGrid, out, inc)
+
+    private val clashKeys = KeyEstimate.Candidate(0, KeyMode.MAJOR, 0.9f) to KeyEstimate.Candidate(6, KeyMode.MAJOR, 0.9f)
+
+    /** A spread of situations covering every flag and window length. */
+    private fun situations(): List<SelectorInputs> = buildList {
+        val bases = listOf(
+            null, TransitionStrategy.PHRASE_MATCHED_BASS_SWAP, TransitionStrategy.SHORT_BASS_SWAP,
+            TransitionStrategy.BEATMATCHED_BLEND, TransitionStrategy.ABSOLUTE_FALLBACK, TransitionStrategy.DEGRADED_FILTER_SWEEP,
+        )
+        val shapes = listOf(
+            feat(0.2f) to feat(0.2f),
+            feat(0.1f) to feat(0.3f), // rising
+            feat(0.3f) to feat(0.1f), // falling
+            feat(0.2f, endRms = 0.19f) to feat(0.2f), // hard end
+            feat(0.2f, key = clashKeys.first) to feat(0.2f, key = clashKeys.second), // clash
+        )
+        for (fade in listOf(1000L, 2000L, 3000L, 4000L, 5000L, 8000L, 12000L)) {
+            for (b in bases) for ((o, i) in shapes) for (g in listOf(grid() to grid(), grid(conf = 0.2f) to grid(conf = 0.2f), null to null)) {
+                add(inputs(fade, b, g.first, g.second, o, i))
+            }
+            add(inputs(fade, null, null, null, null, null)) // noData
+        }
+    }
+
+    private fun allAxes(): List<ResolvedAxes> = buildList {
+        for (v in VolumeMode.entries) for (e in EqMode.entries) for (fi in FilterMode.entries) for (x in EffectMode.entries) {
+            add(ResolvedAxes(v, e, fi, x))
+        }
+    }
+
+    @Test
+    fun `selection is always eligible and never uses a banned combination`() {
+        for (ctx in situations()) {
+            val sel = AutomixAxisSelector.select(ctx, none, seed = 7)
+            val a = sel.axes
+            assertTrue(AutomixAxisSelector.eligible(a, ctx), "ineligible ${a.describe()} for $ctx")
+            if (a.effect.isCutEnd) {
+                assertTrue(a.volume in setOf(VolumeMode.FADE_IN_CUT_OUT, VolumeMode.CUT_IN_FADE_OUT, VolumeMode.SMOOTH_CROSSFADE), a.describe())
+            }
+            assertFalse(a.volume == VolumeMode.FADE_IN_FADE_OUT && a.effect in setOf(EffectMode.REVERB_OUT_END, EffectMode.REVERB_OUT_CENTER), a.describe())
+            assertFalse(a.eq == EqMode.THREE_BAND_FADE && a.filter in setOf(
+                FilterMode.LOWPASS_IN, FilterMode.LOWPASS_IN_LOWPASS_OUT, FilterMode.LOWPASS_IN_HIGHPASS_OUT,
+            ), a.describe())
+            if (ctx.fadeMs < AutomixAxisSelector.MID_GATE_MS) assertEquals(EqMode.QUICK_BASS_CUT, a.eq, "short window")
+        }
+    }
+
+    @Test
+    fun `banned combinations are never eligible in any situation`() {
+        val ctxs = situations()
+        for (a in allAxes()) {
+            val banned = (a.effect.isCutEnd && a.volume == VolumeMode.OVERLAP) ||
+                (a.effect.isCutEnd && a.volume == VolumeMode.FADE_IN_FADE_OUT) ||
+                (a.volume == VolumeMode.FADE_IN_FADE_OUT && a.effect in setOf(EffectMode.REVERB_OUT_END, EffectMode.REVERB_OUT_CENTER)) ||
+                (a.eq == EqMode.THREE_BAND_FADE && a.filter in setOf(
+                    FilterMode.LOWPASS_IN, FilterMode.LOWPASS_IN_LOWPASS_OUT, FilterMode.LOWPASS_IN_HIGHPASS_OUT,
+                ))
+            if (banned) for (c in ctxs) assertFalse(AutomixAxisSelector.eligible(a, c), "${a.describe()} must be banned")
+        }
+    }
+
+    @Test
+    fun `window length gates the modes that need room`() {
+        val short = inputs(fadeMs = 1000L)
+        assertTrue(AutomixAxisSelector.eligible(ResolvedAxes(VolumeMode.SMOOTH_CROSSFADE, EqMode.QUICK_BASS_CUT, FilterMode.NONE, EffectMode.NONE), short))
+        assertFalse(AutomixAxisSelector.eligible(ResolvedAxes(VolumeMode.SMOOTH_CROSSFADE, EqMode.CENTER_BASS_SWAP, FilterMode.NONE, EffectMode.NONE), short))
+        val mid = inputs(fadeMs = 3000L, base = TransitionStrategy.BEATMATCHED_BLEND)
+        assertFalse(AutomixAxisSelector.eligible(ResolvedAxes(VolumeMode.OVERLAP, EqMode.CENTER_BASS_SWAP, FilterMode.NONE, EffectMode.NONE), mid), "overlap needs 3.5 s")
+        assertFalse(AutomixAxisSelector.eligible(ResolvedAxes(VolumeMode.SMOOTH_CROSSFADE, EqMode.THREE_BAND_FADE, FilterMode.NONE, EffectMode.NONE), mid))
+        assertFalse(AutomixAxisSelector.eligible(ResolvedAxes(VolumeMode.SMOOTH_CROSSFADE, EqMode.CENTER_BASS_SWAP, FilterMode.LOWPASS_IN_LOWPASS_OUT, EffectMode.NONE), mid))
+        val long = inputs(fadeMs = 4000L, base = TransitionStrategy.BEATMATCHED_BLEND)
+        assertTrue(AutomixAxisSelector.eligible(ResolvedAxes(VolumeMode.OVERLAP, EqMode.THREE_BAND_FADE, FilterMode.NONE, EffectMode.NONE), long))
+        assertTrue(AutomixAxisSelector.eligible(ResolvedAxes(VolumeMode.SMOOTH_CROSSFADE, EqMode.CENTER_BASS_SWAP, FilterMode.LOWPASS_IN_LOWPASS_OUT, EffectMode.NONE), long))
+    }
+
+    @Test
+    fun `echo needs two beats and half a second of room`() {
+        val a = ResolvedAxes(VolumeMode.SMOOTH_CROSSFADE, EqMode.CENTER_BASS_SWAP, FilterMode.NONE, EffectMode.ECHO_HALF_CUT_END)
+        // 120 bpm: 2 beats + 0.5 s = 1.5 s, so a 3 s window is enough.
+        assertTrue(AutomixAxisSelector.eligible(a, inputs(fadeMs = 3000L, outGrid = grid(120f))))
+        // 40 bpm: beat = 1.5 s, needs 3.5 s.
+        assertFalse(AutomixAxisSelector.eligible(a, inputs(fadeMs = 3000L, outGrid = grid(40f))))
+        assertTrue(AutomixAxisSelector.eligible(a, inputs(fadeMs = 3600L, outGrid = grid(40f))))
+        // Unsure tempo or a synced pair never gets an echo.
+        assertFalse(AutomixAxisSelector.eligible(a, inputs(fadeMs = 5000L, outGrid = grid(120f, conf = 0.2f))))
+        assertFalse(AutomixAxisSelector.eligible(a, inputs(fadeMs = 5000L, base = TransitionStrategy.BEATMATCHED_BLEND)))
+    }
+
+    @Test
+    fun `no analysis picks a smooth crossfade with a center bass swap, deterministically`() {
+        val ctx = inputs(fadeMs = 5000L, base = null, outGrid = null, inGrid = null, out = null, inc = null)
+        val first = AutomixAxisSelector.select(ctx, none, seed = 3)
+        assertEquals(VolumeMode.SMOOTH_CROSSFADE, first.axes.volume)
+        assertEquals(EqMode.CENTER_BASS_SWAP, first.axes.eq)
+        assertEquals(FilterMode.NONE, first.axes.filter)
+        assertEquals(EffectMode.NONE, first.axes.effect)
+        repeat(5) { assertEquals(first, AutomixAxisSelector.select(ctx, none, seed = 3)) }
+    }
+
+    @Test
+    fun `an 85 to 132 bpm pair gets a cut-end effect with a compatible volume mode`() {
+        val ctx = inputs(
+            fadeMs = 6000L, base = TransitionStrategy.ABSOLUTE_FALLBACK,
+            outGrid = grid(85f, 0.9f), inGrid = grid(132f, 0.9f),
+        )
+        val a = AutomixAxisSelector.select(ctx, none, seed = 1).axes
+        assertTrue(a.effect.isCutEnd, a.describe())
+        assertTrue(a.volume in setOf(VolumeMode.FADE_IN_CUT_OUT, VolumeMode.CUT_IN_FADE_OUT, VolumeMode.SMOOTH_CROSSFADE), a.describe())
+    }
+
+    @Test
+    fun `a synced pair with a key clash excludes overlap and three band fade`() {
+        val ctx = inputs(
+            fadeMs = 8000L, base = TransitionStrategy.PHRASE_MATCHED_BASS_SWAP,
+            out = feat(0.2f, key = clashKeys.first), inc = feat(0.2f, key = clashKeys.second),
+        )
+        assertTrue(ctx.clash && ctx.sync)
+        for (a in allAxes()) if (AutomixAxisSelector.eligible(a, ctx)) {
+            assertFalse(a.volume == VolumeMode.OVERLAP || a.eq == EqMode.THREE_BAND_FADE, a.describe())
+        }
+    }
+
+    @Test
+    fun `the same pair does not alternate between two equal options`() {
+        // Repeating transitions rotate through the close alternatives instead of locking onto one.
+        val ctx = inputs(fadeMs = 8000L, base = TransitionStrategy.BEATMATCHED_BLEND)
+        var history = none
+        val seen = mutableSetOf<ResolvedAxes>()
+        repeat(12) {
+            val a = AutomixAxisSelector.select(ctx, history, seed = 5).axes
+            seen += a
+            history = history.plus(a)
+        }
+        assertTrue(seen.size >= 3, "expected variety, got ${seen.map { it.describe() }}")
+    }
+
+    @Test
+    fun `memory penalty is ignored when the alternative is clearly worse`() {
+        val ctx = inputs(fadeMs = 8000L, base = TransitionStrategy.BEATMATCHED_BLEND)
+        val best = AutomixAxisSelector.select(ctx, none, seed = 5).axes
+        // Pretend the winner just played twice; if every alternative is >0.15 worse nothing changes,
+        // otherwise a close alternative may win. Either way the result must stay eligible.
+        val h = none.plus(best).plus(best)
+        val next = AutomixAxisSelector.select(ctx, h, seed = 5).axes
+        assertTrue(AutomixAxisSelector.eligible(next, ctx))
+    }
+
+    @Test
+    fun `a single eligible value on an axis may repeat`() {
+        val ctx = inputs(fadeMs = 1000L, base = null, outGrid = null, inGrid = null, out = null, inc = null)
+        var history = none
+        repeat(4) {
+            history = history.plus(AutomixAxisSelector.select(ctx, history, seed = 2).axes)
+        }
+        // Short window: EQ is quickBassCut every time, volume is smoothCrossfade every time.
+        assertTrue(history.eq.all { it == EqMode.QUICK_BASS_CUT })
+        assertTrue(history.volume.all { it == VolumeMode.SMOOTH_CROSSFADE })
+    }
+
+    @Test
+    fun `every one of the twenty modes gets selected somewhere`() {
+        val seen = mutableSetOf<Any>()
+        for (ctx in situations()) {
+            var history = none
+            repeat(12) { i ->
+                val a = AutomixAxisSelector.select(ctx, history, seed = i * 13 + ctx.fadeMs.toInt()).axes
+                seen += a.volume; seen += a.eq; seen += a.filter; seen += a.effect
+                history = history.plus(a)
+            }
+        }
+        val missing = (VolumeMode.entries + EqMode.entries + FilterMode.entries + EffectMode.entries).filter { it !in seen }
+        assertTrue(missing.isEmpty(), "never selected: $missing")
+    }
+
+    @Test
+    fun `cache returns one choice per pair across polls and reselects when the gate fails`() {
+        val cache = AxisSelectionCache()
+        val out = track()
+        val inc = track()
+        val key = AxisSelectionCache.Key(out, inc, 4L)
+        val ctx = inputs(fadeMs = 8000L, base = TransitionStrategy.BEATMATCHED_BLEND)
+        val first = cache.getOrSelectLocked(key, ctx, none, 1)
+        // Same key, different history and seed: still the cached object.
+        repeat(5) { assertSame(first, cache.getOrSelectLocked(AxisSelectionCache.Key(out, inc, 4L), ctx, none.plus(first.axes), it + 9)) }
+        // A shorter window than the cached choice allows forces a fresh pick.
+        val tight = inputs(fadeMs = 1000L, base = TransitionStrategy.BEATMATCHED_BLEND)
+        val reselected = cache.getOrSelectLocked(key, tight, none, 1)
+        if (!AutomixAxisSelector.eligible(first.axes, tight)) assertNotSame(first, reselected)
+        assertTrue(AutomixAxisSelector.eligible(reselected.axes, tight))
+    }
+
+    @Test
+    fun `cache keys compare tracks by identity and sequence`() {
+        val cache = AxisSelectionCache()
+        val a = track()
+        val b = track()
+        val ctx = inputs(fadeMs = 8000L, base = TransitionStrategy.BEATMATCHED_BLEND)
+        val first = cache.getOrSelectLocked(AxisSelectionCache.Key(a, b, 1L), ctx, none, 1)
+        assertNotSame(first, cache.getOrSelectLocked(AxisSelectionCache.Key(a, b, 2L), ctx, none, 1), "new advance sequence")
+        val second = cache.getOrSelectLocked(AxisSelectionCache.Key(a, b, 2L), ctx, none, 1)
+        assertNotSame(second, cache.getOrSelectLocked(AxisSelectionCache.Key(b, a, 2L), ctx, none, 1), "swapped tracks")
+        val third = cache.getOrSelectLocked(AxisSelectionCache.Key(a, b, 3L), ctx, none, 1)
+        cache.clearLocked()
+        assertNotSame(third, cache.getOrSelectLocked(AxisSelectionCache.Key(a, b, 3L), ctx, none, 1), "cleared")
+    }
+
+    @Test
+    fun `memory records axes per guild and clear forgets them`() {
+        val memory = TransitionMemory(historySize = 3)
+        val g = 5151L
+        val a = ResolvedAxes(VolumeMode.OVERLAP, EqMode.THREE_BAND_FADE, FilterMode.NONE, EffectMode.NONE)
+        val b = ResolvedAxes(VolumeMode.SMOOTH_CROSSFADE, EqMode.CENTER_BASS_SWAP, FilterMode.LOWPASS_OUT, EffectMode.REVERB_OUT_END)
+        repeat(4) { memory.recordAxes(g, if (it % 2 == 0) a else b) }
+        val h = memory.historyAxes(g)
+        assertEquals(listOf(VolumeMode.SMOOTH_CROSSFADE, VolumeMode.OVERLAP, VolumeMode.SMOOTH_CROSSFADE), h.volume)
+        assertEquals(3, h.effect.size)
+        memory.clear(g)
+        assertTrue(memory.historyAxes(g).volume.isEmpty())
+    }
+
+    @Test
+    fun `end rms separates an abrupt end from a fade out`() {
+        val n = 48_000 * 6
+        fun frames(gain: (Int) -> Float) = listOf(arrayOf(
+            FloatArray(n) { gain(it) * kotlin.math.sin(it * 0.05f) },
+            FloatArray(n) { gain(it) * kotlin.math.sin(it * 0.05f) },
+        ))
+        val loudEnd = TransitionFeatureAnalyzer.analyze(frames { 0.5f })
+        val fadeOut = TransitionFeatureAnalyzer.analyze(frames { 0.5f * (1f - it / n.toFloat()) })
+        assertTrue(loudEnd.endRms >= loudEnd.rms * 0.9f, "constant level: ${loudEnd.endRms} vs ${loudEnd.rms}")
+        assertTrue(fadeOut.endRms < fadeOut.rms * 0.3f, "fade out: ${fadeOut.endRms} vs ${fadeOut.rms}")
+        assertEquals(0f, TransitionFeatureAnalyzer.analyze(emptyList()).endRms)
+    }
+
+    private fun AxisHistory.plus(a: ResolvedAxes) = AxisHistory(
+        (listOf(a.volume) + volume).take(5), (listOf(a.eq) + eq).take(5),
+        (listOf(a.filter) + filter).take(5), (listOf(a.effect) + effect).take(5),
+    )
+
+    private fun track(): AudioTrack = Proxy.newProxyInstance(
+        javaClass.classLoader, arrayOf(AudioTrack::class.java),
+    ) { _, _, _ -> null } as AudioTrack
+}

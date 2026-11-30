@@ -24,6 +24,8 @@ data class TransitionFeatures(
     val phraseConfidence: Float = 0f,
     val phraseBoundaryMs: Long = -1L,
     val unknownReason: String? = null,
+    /** RMS of the last second of the window; close to [rms] means the track is still loud when it ends. */
+    val endRms: Float = 0f,
 )
 
 /** Bounded offline measurements; never called from the live PCM filter. */
@@ -98,7 +100,15 @@ object TransitionFeatureAnalyzer {
             phraseConfidence = phraseConf,
             phraseBoundaryMs = phraseBoundary,
             unknownReason = if (sample < SOURCE_RATE) "short_window" else if (rms <= SILENCE) "silence" else null,
+            endRms = endRms(envelope),
         )
+    }
+
+    /** Mean power of the last 50 envelope bins (1 s), as RMS. */
+    private fun endRms(envelope: List<EnergyPoint>): Float {
+        if (envelope.isEmpty()) return 0f
+        val tail = envelope.takeLast(1000 / 20)
+        return sqrt(tail.sumOf { it.rms.toDouble() * it.rms.toDouble() } / tail.size).toFloat()
     }
 
     private fun detectPhrase(envelope: List<EnergyPoint>, grid: ExtendedBeatGrid?): Pair<Float, Long> {

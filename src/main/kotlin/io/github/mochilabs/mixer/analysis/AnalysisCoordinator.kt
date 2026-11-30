@@ -132,14 +132,14 @@ internal class AnalysisCoordinator(
             if (queued || retryQueued) return null
             val mainPlaying = host.playingTrack
             val candidates = host.queuedTracksLocked() + listOfNotNull(
-                if (settings.bpmDetectionEnabled || settings.keyDetectionEnabled || settings.silenceSkipEnabled) mainPlaying else null,
+                if (settings.automixActive || settings.keyDetectionEnabled || settings.silenceSkipEnabled) mainPlaying else null,
             )
             val pending = candidates.firstOrNull { candidate ->
                 if (!candidate.isSeekable || candidate.duration <= 0) return@firstOrNull false
                 val id = idOf(candidate) ?: return@firstOrNull false
                 val needSilence = settings.silenceSkipEnabled && !AnalysisCaches.trim.contains(id)
                 val needNorm = candidate !== mainPlaying && settings.normalizationEnabled && !AnalysisCaches.norm.contains(id)
-                val needBpm = settings.bpmDetectionEnabled && needsBpmAnalysisLocked(id)
+                val needBpm = settings.automixActive && needsBpmAnalysisLocked(id)
                 val needKey = settings.keyDetectionEnabled && !AnalysisCaches.key.contains(id)
                 (needSilence || needNorm || needBpm || needKey) && state.canRetryLocked(id, now)
             } ?: return null
@@ -154,7 +154,7 @@ internal class AnalysisCoordinator(
     }
 
     fun shouldWarmNormFor(track: AudioTrack): Boolean {
-        if (!settings.normalizationEnabled || (!settings.silenceSkipEnabled && !settings.bpmDetectionEnabled)) return false
+        if (!settings.normalizationEnabled || (!settings.silenceSkipEnabled && !settings.automixActive)) return false
         val duration = try {
             track.duration
         } catch (_: Exception) {
@@ -179,7 +179,7 @@ internal class AnalysisCoordinator(
         synchronized(host.lock) {
             val needSilence = includeSilence && !AnalysisCaches.trim.contains(id)
             val needNorm = warmNorm && !AnalysisCaches.norm.contains(id)
-            val needBpm = settings.bpmDetectionEnabled && needsBpmAnalysisLocked(id)
+            val needBpm = settings.automixActive && needsBpmAnalysisLocked(id)
             val needKey = settings.keyDetectionEnabled && !AnalysisCaches.key.contains(id)
             if ((!needSilence && !needNorm && !needBpm && !needKey) || !track.isSeekable || track.duration <= 0) return false
             if (queued || state.active) {
@@ -239,7 +239,7 @@ internal class AnalysisCoordinator(
      * `missing_features`.
      */
     fun incomingFeaturesReadyLocked(track: AudioTrack): Boolean {
-        if (!settings.beatmatchEnabled || !settings.bpmDetectionEnabled) return true
+        if (!settings.automixActive) return true
         val id = idOf(track) ?: return true
         return !needsBpmAnalysisLocked(id)
     }
@@ -253,7 +253,7 @@ internal class AnalysisCoordinator(
     ) {
         val doSilence = settings.silenceSkipEnabled && includeSilence
         val doNorm = settings.normalizationEnabled && includeNormalization
-        val doBpm = settings.bpmDetectionEnabled
+        val doBpm = settings.automixActive
         val doKey = settings.keyDetectionEnabled && track.isSeekable && track.duration in 1 until Long.MAX_VALUE / 2
         if (!doSilence && !doNorm && !doBpm && !doKey) {
             if (!cacheOnly) synchronized(host.lock) { host.promoteIfPendingLocked() }

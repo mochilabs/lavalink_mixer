@@ -7,6 +7,8 @@ import org.springframework.http.ResponseEntity
 import org.springframework.stereotype.Service
 import org.springframework.web.bind.annotation.DeleteMapping
 import org.springframework.web.bind.annotation.GetMapping
+import org.springframework.web.bind.annotation.PatchMapping
+import org.springframework.web.bind.annotation.PathVariable
 import org.springframework.web.bind.annotation.PostMapping
 import org.springframework.web.bind.annotation.RequestBody
 import org.springframework.web.bind.annotation.RequestParam
@@ -54,18 +56,6 @@ data class ResetRequest(val guildId: String, val epoch: Long, val windowOpenGrac
 data class ConflictErrorResponse(val error: String, val lastKnownEpoch: Long)
 
 @Serializable
-data class CrossfadeRequest(
-    val guildId: String,
-    val enabled: Boolean,
-    val durationMs: Long? = null,
-    /** `equalPower`, `linear`, or `sCurve`; omitted keeps the current curve. */
-    val curve: String? = null,
-)
-
-@Serializable
-data class FadeInRequest(val guildId: String, val durationMs: Long)
-
-@Serializable
 data class AnnounceRequest(
     val guildId: String,
     val identifier: String? = null,
@@ -91,13 +81,31 @@ data class AnnounceQueuedResponse(
     val queueLength: Int,
 )
 
+/** One partial update of a guild's settings; only the sections and fields present are applied. */
 @Serializable
-data class NormalizationRequest(val guildId: String, val enabled: Boolean, val targetLufs: Float? = null)
+data class MixerPatchRequest(
+    val crossfade: CrossfadePatch? = null,
+    val normalization: NormalizationPatch? = null,
+    val silenceSkip: SilenceSkipPatch? = null,
+    val key: KeyPatch? = null,
+)
 
 @Serializable
-data class SilenceRequest(
-    val guildId: String,
-    val enabled: Boolean,
+data class CrossfadePatch(
+    val enabled: Boolean? = null,
+    val durationMs: Long? = null,
+    /** `equalPower`, `linear`, or `sCurve`; omitted keeps the current curve. */
+    val curve: String? = null,
+    /** `simple` or `automix`; omitted keeps the current mode. */
+    val mode: String? = null,
+)
+
+@Serializable
+data class NormalizationPatch(val enabled: Boolean? = null, val targetLufs: Float? = null)
+
+@Serializable
+data class SilenceSkipPatch(
+    val enabled: Boolean? = null,
     val thresholdDb: Float? = null,
     val minSoundMs: Long? = null,
     val headScanMs: Long? = null,
@@ -106,17 +114,17 @@ data class SilenceRequest(
 )
 
 @Serializable
-data class BpmRequest(
-    val guildId: String,
-    val enabled: Boolean,
-    val scanMs: Long? = null,
-    val beatmatchEnabled: Boolean? = null,
-    val maxTempoChange: Float? = null,
-    val minConfidence: Float? = null,
-)
+data class KeyPatch(val enabled: Boolean? = null, val scanMs: Long? = null)
 
+/** Axes automix chose for the transition that is running now. */
 @Serializable
-data class KeyRequest(val guildId: String, val enabled: Boolean, val scanMs: Long? = null)
+data class CurrentTransitionResponse(
+    val mode: String,
+    val volume: String,
+    val eq: String,
+    val filter: String,
+    val effect: String,
+)
 
 @Serializable
 sealed class TrackKeyResponse {
@@ -178,7 +186,10 @@ data class MixerState(
     val crossfadeMs: Long,
     /** Fade shape of planned crossfades: `equalPower`, `linear`, or `sCurve`. */
     val crossfadeCurve: String,
-    val fadeInMs: Long,
+    /** `simple` (timed fade) or `automix` (tempo/key/energy aware, with EQ, filter, and effects). */
+    val crossfadeMode: String,
+    /** Axes of the transition running now; null while none runs or when the fade is simple. */
+    val currentTransition: CurrentTransitionResponse?,
     val duckLevel: Float,
     /** Wire protocol version of this plugin's control plane. */
     val protocolVersion: Int,
@@ -213,7 +224,6 @@ data class MixerState(
     val nextTrackGain: Float?,
     /** [nextTrackGain] in dB. */
     val nextTrackGainDb: Float?,
-    val bpmDetectionEnabled: Boolean,
     val keyDetectionEnabled: Boolean,
     val keyScanMs: Long,
     val currentTrackKey: TrackKeyResponse?,
@@ -228,9 +238,6 @@ data class MixerState(
     /** Track-relative beat-grid phase offset in milliseconds, when available. */
     val nextTrackPhaseMs: Long?,
     val nextTrackBpmConfidence: Float?,
-    val beatmatchEnabled: Boolean,
-    val maxTempoChange: Float,
-    val beatmatchMinConfidence: Float,
 )
 
 /**
@@ -384,7 +391,10 @@ class MixerRestHandler(private val plugin: MixerPlugin) {
                 crossfadeEnabled = mixer.crossfadeEnabled,
                 crossfadeMs = mixer.crossfadeMs,
                 crossfadeCurve = mixer.crossfadeCurve.wireName,
-                fadeInMs = mixer.fadeInMs,
+                crossfadeMode = mixer.crossfadeMode.wireName,
+                currentTransition = mixer.currentTransition()?.let {
+                    CurrentTransitionResponse(it.mode, it.axes.volume.wireName, it.axes.eq.wireName, it.axes.filter.wireName, it.axes.effect.wireName)
+                },
                 duckLevel = mixer.duckLevel,
                 protocolVersion = 2,
                 state = mixer.playbackState.name,
@@ -405,7 +415,6 @@ class MixerRestHandler(private val plugin: MixerPlugin) {
                 currentTrackGainDb = gainToDb(mixer.currentTrackGain()),
                 nextTrackGain = mixer.nextTrackGain(),
                 nextTrackGainDb = mixer.nextTrackGain()?.let { gainToDb(it) },
-                bpmDetectionEnabled = mixer.bpmDetectionEnabled,
                 keyDetectionEnabled = mixer.keyDetectionEnabled,
                 keyScanMs = mixer.keyScanMs,
                 currentTrackKey = mixer.currentKey()?.toResponse(),
@@ -418,9 +427,6 @@ class MixerRestHandler(private val plugin: MixerPlugin) {
                 nextTrackBpm = mixer.peekNextBeatGrid()?.bpm ?: mixer.peekNextBpm()?.bpm,
                 nextTrackPhaseMs = mixer.peekNextBeatGrid()?.phaseMs ?: mixer.peekNextBpm()?.firstBeatMs,
                 nextTrackBpmConfidence = mixer.peekNextBeatGrid()?.bpmConfidence ?: mixer.peekNextBpm()?.confidence,
-                beatmatchEnabled = mixer.beatmatchEnabled,
-                maxTempoChange = mixer.maxTempoChange,
-                beatmatchMinConfidence = mixer.beatmatchMinConfidence,
             )
         )
     }
@@ -428,29 +434,6 @@ class MixerRestHandler(private val plugin: MixerPlugin) {
     /** Linear gain → dB (e.g. gain 0.5 = -6.0dB). */
     /** Floored at -120 dB: log10 of zero is -Infinity, which strict JSON cannot carry. */
     private fun gainToDb(gain: Float): Float = 20f * log10(gain.coerceAtLeast(MIN_REPORTED_GAIN))
-
-    @PostMapping("/mixer/crossfade")
-    fun crossfade(@RequestBody body: CrossfadeRequest): ResponseEntity<MixerState> {
-        val guildId = gid(body.guildId)
-        val curve = body.curve?.let {
-            RampCurve.fromWire(it) ?: throw ResponseStatusException(
-                HttpStatus.BAD_REQUEST, "Unknown crossfade curve '$it' (use 'equalPower', 'linear', or 'sCurve')",
-            )
-        }
-        val mixer = plugin.getOrCreate(guildId)
-        mixer.crossfadeEnabled = body.enabled
-        body.durationMs?.let { mixer.crossfadeMs = it.coerceIn(500, 30000) }
-        curve?.let { mixer.crossfadeCurve = it }
-        return stateById(body.guildId, guildId)
-    }
-
-    @PostMapping("/mixer/fade-in")
-    fun fadeIn(@RequestBody body: FadeInRequest): ResponseEntity<MixerState> {
-        val guildId = gid(body.guildId)
-        val mixer = plugin.getOrCreate(guildId)
-        mixer.fadeInMs = body.durationMs.coerceIn(0, 10000)
-        return stateById(body.guildId, guildId)
-    }
 
     @PostMapping("/mixer/announce")
     fun announce(@RequestBody body: AnnounceRequest): ResponseEntity<AnnounceQueuedResponse> {
@@ -487,56 +470,58 @@ class MixerRestHandler(private val plugin: MixerPlugin) {
         else throw ResponseStatusException(HttpStatus.NOT_FOUND, "No active overlay on guild $guildId")
     }
 
-    @PostMapping("/mixer/normalization")
-    fun normalization(@RequestBody body: NormalizationRequest): ResponseEntity<MixerState> {
-        val guildId = gid(body.guildId)
-        val mixer = plugin.getOrCreate(guildId)
-        mixer.updateNormalization(body.enabled, body.targetLufs)
-        return stateById(body.guildId, guildId)
-    }
-
-    @PostMapping("/mixer/silence")
-    fun silence(@RequestBody body: SilenceRequest): ResponseEntity<MixerState> {
-        val guildId = gid(body.guildId)
-        val mixer = plugin.getOrCreate(guildId)
-        mixer.updateSilence(
-            enabled = body.enabled,
-            thresholdDb = body.thresholdDb,
-            minSoundMs = body.minSoundMs,
-            headScanMs = body.headScanMs,
-            tailScanMs = body.tailScanMs,
-            confirmMs = body.tailConfirmMs,
-        )
-        return stateById(body.guildId, guildId)
-    }
-
-    @PostMapping("/mixer/bpm")
-    fun bpm(@RequestBody body: BpmRequest): ResponseEntity<MixerState> {
-        val guildId = gid(body.guildId)
-        val mixer = plugin.getOrCreate(guildId)
-        mixer.updateBpm(
-            enabled = body.enabled,
-            scanMs = body.scanMs,
-            beatmatchEnabled = body.beatmatchEnabled,
-            maxTempoChange = body.maxTempoChange,
-            minConfidence = body.minConfidence,
-        )
-        return stateById(body.guildId, guildId)
-    }
-
-    @PostMapping("/mixer/key")
-    fun key(@RequestBody body: KeyRequest): ResponseEntity<MixerState> {
-        val guildId = gid(body.guildId)
-        plugin.getOrCreate(guildId).updateKey(body.enabled, body.scanMs)
-        return stateById(body.guildId, guildId)
-    }
-
-    @PostMapping("/mixer/beatmatch")
-    fun beatmatch(@RequestBody body: BeatmatchRequest): ResponseEntity<MixerState> {
-        val guildId = gid(body.guildId)
-        val mixer = plugin.getOrCreate(guildId)
-        mixer.updateBeatmatch(body.enabled, body.maxTempoChange, body.minConfidence)
-        return stateById(body.guildId, guildId)
+    /**
+     * Partial update of the guild's settings: every field is optional and only what is present
+     * changes. All values are checked before any is applied, so a bad value changes nothing.
+     */
+    @PatchMapping("/mixer/{guildId}")
+    fun patch(@PathVariable guildId: String, @RequestBody body: MixerPatchRequest): ResponseEntity<MixerState> {
+        val id = gid(guildId)
+        val c = body.crossfade
+        val n = body.normalization
+        val si = body.silenceSkip
+        val k = body.key
+        if (c == null && n == null && si == null && k == null) {
+            throw ResponseStatusException(HttpStatus.BAD_REQUEST, "Nothing to update (send crossfade, normalization, silenceSkip, or key)")
+        }
+        if ((c != null && c.enabled == null && c.durationMs == null && c.curve == null && c.mode == null) ||
+            (n != null && n.enabled == null && n.targetLufs == null) ||
+            (si != null && si.enabled == null && si.thresholdDb == null && si.minSoundMs == null &&
+                si.headScanMs == null && si.tailScanMs == null && si.tailConfirmMs == null) ||
+            (k != null && k.enabled == null && k.scanMs == null)
+        ) {
+            throw ResponseStatusException(HttpStatus.BAD_REQUEST, "A section was sent with no fields to update")
+        }
+        val curve = c?.curve?.let {
+            RampCurve.fromWire(it) ?: throw ResponseStatusException(
+                HttpStatus.BAD_REQUEST, "Unknown crossfade curve '$it' (use 'equalPower', 'linear', or 'sCurve')",
+            )
+        }
+        val mode = c?.mode?.let {
+            CrossfadeMode.fromWire(it) ?: throw ResponseStatusException(
+                HttpStatus.BAD_REQUEST, "Unknown crossfade mode '$it' (use 'simple' or 'automix')",
+            )
+        }
+        val mixer = plugin.getOrCreate(id)
+        if (c != null) {
+            c.enabled?.let { mixer.crossfadeEnabled = it }
+            c.durationMs?.let { mixer.crossfadeMs = it.coerceIn(500, 30000) }
+            curve?.let { mixer.crossfadeCurve = it }
+            mode?.let { mixer.crossfadeMode = it }
+        }
+        if (n != null) mixer.updateNormalization(n.enabled, n.targetLufs)
+        if (si != null) {
+            mixer.updateSilence(
+                enabledOrNull = si.enabled,
+                thresholdDb = si.thresholdDb,
+                minSoundMs = si.minSoundMs,
+                headScanMs = si.headScanMs,
+                tailScanMs = si.tailScanMs,
+                confirmMs = si.tailConfirmMs,
+            )
+        }
+        if (k != null) mixer.updateKey(k.enabled, k.scanMs)
+        return stateById(guildId, id)
     }
 
     private fun notFound(guildId: Long) =

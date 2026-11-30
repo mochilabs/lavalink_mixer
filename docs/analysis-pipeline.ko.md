@@ -91,7 +91,7 @@ Lavaplayer는 재생 중 `clone.position = targetMs`를 설정할 때 비동기�
 
 ### 프리분석 예열과 장전 재사용 (`requestPreanalysis`)
 
-- `shouldWarmNormFor(track)`는 `normalizationEnabled`가 켜져 있고 `silenceSkipEnabled` 또는 `bpmDetectionEnabled` 중 하나 이상이 활성화되어 있으며 `duration <= SEQUENTIAL_MAX_MS`인 트랙에 대해 `requestPreanalysis`가 음량까지 함께 계산하도록 허용합니다.
+- `shouldWarmNormFor(track)`는 `normalizationEnabled`가 켜져 있고 `silenceSkipEnabled` 또는 오토믹스 모드(BPM 분석 포함) 중 하나 이상이 활성화되어 있으며 `duration <= SEQUENTIAL_MAX_MS`인 트랙에 대해 `requestPreanalysis`가 음량까지 함께 계산하도록 허용합니다.
 - 어차피 순차 1패스가 `0 -> EOF`를 모두 읽으므로 추가 I/O 비용 없이 `AnalysisCaches.norm`이 채워지며, 이후 `arm` 시점에 트랙을 다시 열지 않습니다.
 - `analyzeBlocking(track, cacheOnly = true)`를 직접 호출하는 경로는 기존 계약대로 `includeNormalization = !cacheOnly`(`false`)를 유지합니다.
 

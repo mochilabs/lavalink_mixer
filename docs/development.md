@@ -54,6 +54,8 @@ Use these existing tests as starting points:
 | Silence and trim | `SilenceAnalyzerTest`, `TailCutDeciderTest`, `TrimTransitionTest` |
 | Loudness | `NormalizationGainTest`, `NormalizationBaselineTest`, `NormalizationIntegrationTest` |
 | BPM and beat matching | `RealFftTest`, `BpmDetectorTest`, `BpmPrecisionTest`, `BpmGridTest`, `BpmIntegrationTest`, `BpmOctaveTest`, `DownbeatDetectorTest`, `PhraseDetectionTest`, `BeatMatchIntegrationTest`, `BeatMatchOutputTest`, `TempoStretcherTest`, `LinkedTimescaleFilterTest`, `TempoEnvelopeTest`, `AdaptiveRecoveryIntegrationTest`, `AdaptiveRuntimeTest`, `AdaptiveTransitionRaceTest`, `TransitionFeaturesTest`, `AdaptiveTransitionPlannerTest`, `AutomixBoundaryMatrixTest`, `TransitionRecipeTest`, `TransitionMemoryTest`, `BassSwapIntegrationTest`, `CrossoverLR4Test` |
+| Automix axes, recipes, and effects | `AutomixRecipeBuilderTest`, `AutomixAxisSelectorTest`, `AutomixPlanningTest`, `Crossover3BandLR4Test`, `TransitionEffectsDspTest`, `TransitionEffectBusTest`, `MixerFilterAutomixTest`, `TransitionRecipeAutomixLookupTest` |
+| Simple-mode output stays bit-identical | `SimpleModeGoldenTest` (refresh `src/test/resources/golden/simple-mode.txt` only on purpose: `GOLDEN_UPDATE=1 ./gradlew test --tests '*SimpleModeGoldenTest'`) |
 
 Integration tests generate local WAV files and exercise Lavaplayer players.
 They do not require a running Discord bot. Some tests exercise native audio
@@ -121,7 +123,9 @@ committed with beat matching active. `strategy` reports the selected `Transition
 `degraded_filter_sweep`, `absolute_fallback`, or `crossfade`). `targetBpm`,
 `rateRatio`, and `fadeBeats` report its target tempo, source speed ratio, and
 number of fade beats. A fallback reports `beatMatched=false`,
-`rateRatio=1.0`, and its reason. `curve` is the fade shape frozen into the plan
+`rateRatio=1.0`, and its reason. `mode=simple` or `mode=automix` closes the line; in automix mode `axes=volume/eq/filter/effect` names the chosen
+modes, `axesReason={...}` lists the inputs that drove the choice, and `axesScore` is its diagnostic score.
+`curve` is the fade shape frozen into the plan
 (`equalPower`, `linear`, or `sCurve`). `durationMs` is the remaining overlap window; `lateMs`
 records preparation delay beyond the planned start.
 

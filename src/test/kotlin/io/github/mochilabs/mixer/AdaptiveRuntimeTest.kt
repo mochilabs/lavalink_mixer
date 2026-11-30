@@ -26,8 +26,7 @@ class AdaptiveRuntimeTest {
         val manager = DefaultAudioPlayerManager()
         val tasks = ArrayDeque<Runnable>()
         val mixer = GuildMixer(91919L, manager, MixerConfig().apply {
-            bpmDetectionEnabled = true
-            beatmatchEnabled = true
+            crossfadeMode = CrossfadeMode.AUTOMIX
         }, Executor { tasks.addLast(it) })
         var playing: AudioTrack? = null
         val player = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(AudioPlayer::class.java)) { proxy, method, args ->
@@ -87,9 +86,9 @@ class AdaptiveRuntimeTest {
             assertNull(f.mixer.currentTempo(), "old main BPM must not survive a replacement")
             AnalysisCaches.bpmHead[second.identifier] = ExtendedBeatGrid(125f, 0L, 1f)
             assertEquals(GuildMixer.CurrentTempo(second.info.identifier, 125f), f.mixer.currentTempo())
-            f.mixer.updateBpm(false)
+            f.mixer.crossfadeMode = CrossfadeMode.SIMPLE
             assertNull(f.mixer.currentTempo())
-            f.mixer.updateBpm(true)
+            f.mixer.crossfadeMode = CrossfadeMode.AUTOMIX
             f.playing = null
             assertNull(f.mixer.currentTempo())
         }
@@ -154,8 +153,10 @@ class AdaptiveRuntimeTest {
             val wire = Json.parseToJsonElement(Json.encodeToString(MixerState.serializer(), state)).jsonObject
             assertEquals(2, wire.getValue("protocolVersion").jsonPrimitive.int)
             assertEquals("IDLE", wire.getValue("state").jsonPrimitive.content)
-            assertFalse(wire.getValue("bpmDetectionEnabled").jsonPrimitive.boolean)
-            assertFalse(wire.getValue("beatmatchEnabled").jsonPrimitive.boolean)
+            assertEquals("simple", wire.getValue("crossfadeMode").jsonPrimitive.content)
+            assertFalse("bpmDetectionEnabled" in wire)
+            assertFalse("beatmatchEnabled" in wire)
+            assertFalse("fadeInMs" in wire)
             assertTrue(wire.getValue("adaptiveTransitionsSupported").jsonPrimitive.boolean)
             assertFalse(wire.getValue("normalizationEnabled").jsonPrimitive.boolean)
             assertFalse("playbackState" in wire)
@@ -173,13 +174,14 @@ class AdaptiveRuntimeTest {
         try {
             val handler = MixerRestHandler(plugin)
             assertEquals("equalPower", handler.state(1L).body!!.crossfadeCurve)
-            val set = handler.crossfade(CrossfadeRequest("1", enabled = true, durationMs = 15_000, curve = "s-curve")).body!!
+            fun patch(c: CrossfadePatch) = handler.patch("1", MixerPatchRequest(crossfade = c))
+            val set = patch(CrossfadePatch(enabled = true, durationMs = 15_000, curve = "s-curve")).body!!
             assertEquals("sCurve", set.crossfadeCurve)
             assertEquals(15_000L, set.crossfadeMs)
             // Omitting the curve keeps it.
-            assertEquals("sCurve", handler.crossfade(CrossfadeRequest("1", enabled = true)).body!!.crossfadeCurve)
+            assertEquals("sCurve", patch(CrossfadePatch(enabled = true)).body!!.crossfadeCurve)
             val rejected = kotlin.runCatching {
-                handler.crossfade(CrossfadeRequest("1", enabled = false, curve = "exponential"))
+                patch(CrossfadePatch(enabled = false, curve = "exponential"))
             }.exceptionOrNull()
             assertIs<org.springframework.web.server.ResponseStatusException>(rejected)
             assertEquals(400, rejected.statusCode.value())

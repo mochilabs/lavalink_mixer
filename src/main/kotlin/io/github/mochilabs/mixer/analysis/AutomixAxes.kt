@@ -1,0 +1,68 @@
+package io.github.mochilabs.mixer
+
+/**
+ * The four independent axes an automix transition combines. [wireName] is the
+ * spelling used in events and state.
+ */
+enum class VolumeMode(val wireName: String) {
+    SMOOTH_CROSSFADE("smoothCrossfade"),
+    OVERLAP("overlap"),
+    FADE_IN_FADE_OUT("fadeInFadeOut"),
+    CUT_IN_FADE_OUT("cutInFadeOut"),
+    FADE_IN_CUT_OUT("fadeInCutOut"),
+}
+
+enum class EqMode(val wireName: String) {
+    CENTER_BASS_SWAP("centerBassSwap"),
+    END_BASS_SWAP("endBassSwap"),
+    START_BASS_SWAP("startBassSwap"),
+    THREE_BAND_FADE("threeBandFade"),
+    QUICK_BASS_CUT("quickBassCut"),
+}
+
+enum class FilterMode(val wireName: String) {
+    NONE("none"),
+    LOWPASS_OUT("lowpassOut"),
+    LOWPASS_IN("lowpassIn"),
+    LOWPASS_IN_LOWPASS_OUT("lowpassInLowpassOut"),
+    LOWPASS_IN_HIGHPASS_OUT("lowpassInHighpassOut"),
+}
+
+enum class EffectMode(val wireName: String) {
+    NONE("none"),
+    REVERB_OUT_CENTER("reverbOutCenter"),
+    REVERB_CUT_END("reverbCutEnd"),
+    REVERB_OUT_END("reverbOutEnd"),
+    ECHO_HALF_CUT_END("echoHalfCutEnd");
+
+    /** True when the dry signal is cut near the end and only the wet tail remains. */
+    val isCutEnd: Boolean get() = this == REVERB_CUT_END || this == ECHO_HALF_CUT_END
+}
+
+/** One concrete choice per axis. */
+data class ResolvedAxes(
+    val volume: VolumeMode,
+    val eq: EqMode,
+    val filter: FilterMode,
+    val effect: EffectMode,
+) {
+    /** Compact `volume/eq/filter/effect` form for logs. */
+    fun describe(): String = "${volume.wireName}/${eq.wireName}/${filter.wireName}/${effect.wireName}"
+}
+
+enum class EqBand { LOW, MID, HIGH }
+
+enum class EffectType { REVERB, ECHO_HALF }
+
+/**
+ * Immutable effect settings carried by a recipe. The audio thread configures
+ * its preallocated processor from these when the recipe becomes active.
+ * [tailMaxSamples] bounds how long the wet tail may ring after the fade ends.
+ */
+data class EffectParams(
+    val type: EffectType,
+    val delaySamples: Int,
+    val feedback: Float,
+    val rt60Sec: Float,
+    val tailMaxSamples: Int,
+)

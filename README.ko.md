@@ -11,6 +11,7 @@
 
 - 페이드 커브(이퀄 파워, 선형, S 커브)를 고를 수 있는 크로스페이드와 겹침 없는 서버 주도 곡 전환.
 - 곡 쌍마다 6가지 전략 중 하나를 고르는 적응형 전환 플래너: 프레이즈 정렬·짧은 베이스 스왑, 비트 매칭 블렌드, 다운비트 컷, 필터 스윕, 일반 크로스페이드.
+- 곡 쌍마다 볼륨·EQ·필터·이펙트(리버브, 에코 꼬리) 모드를 함께 고르는 옵트인 오토믹스 모드.
 - 2~32박자 비트 매칭, 일시적인 템포 조절, 다음 곡의 원래 속도로 복귀.
 - 매칭된 4차 Linkwitz-Riley 크로스오버 기반 베이스 스왑. 위상 간섭 없이 두 곡의 저음을 교체합니다.
 - 같은 전략이 길드에서 연속으로 반복되지 않게 하는 전환 기억.
@@ -84,7 +85,8 @@ mixer:
   # 크로스페이드 및 최초 페이드인
   crossfadeEnabled: true
   crossfadeMs: 5000
-  crossfadeCurve: EQUAL_POWER   # EQUAL_POWER, LINEAR, S_CURVE
+  crossfadeCurve: EQUAL_POWER   # EQUAL_POWER, LINEAR, S_CURVE (simple 모드 전용)
+  crossfadeMode: SIMPLE         # SIMPLE 또는 AUTOMIX
   fadeInMs: 300
   handoffBridgeMs: 1500
 
@@ -105,47 +107,65 @@ mixer:
   silenceTailScanMs: 15000
   tailConfirmMs: 1000
 
-  # BPM 검출 및 비트 매칭
-  bpmDetectionEnabled: false
+  # 템포 분석 및 비트 매칭 (crossfadeMode: AUTOMIX에서 사용)
   bpmScanMs: 30000
-  keyDetectionEnabled: false
-  keyScanMs: 30000
-  beatmatchEnabled: false
   maxTempoChange: 0.08
   beatmatchMinConfidence: 0.30
+
+  # 조성 추정
+  keyDetectionEnabled: false
+  keyScanMs: 30000
 
   # 공용 분석 워커 풀
   analysisThreads: 2
 ```
 
-[API 표](#rest-api)에 있는 설정은 길드별 REST 요청으로 변경할 수 있습니다. 워커 수, 덕킹 램프 시간, 병렬 오버레이 상한에는 별도 REST 설정 API가 없습니다. `analysisThreads`는 1–8, `maxParallelOverlays`는 1–16으로 제한됩니다.
+[API 표](#rest-api)에 있는 설정은 `PATCH /mixer/{guildId}`로 길드별 변경할 수 있습니다. 워커 수, 덕킹 램프 시간, 병렬 오버레이 상한, 최초 페이드인, 템포 분석 튜닝값(`bpmScanMs`, `maxTempoChange`, `beatmatchMinConfidence`)에는 REST 설정 API가 없습니다. `analysisThreads`는 1–8, `maxParallelOverlays`는 1–16으로 제한됩니다.
 
-크로스페이드는 기본 활성화입니다. 추가 디코딩이 필요한 무음 제거, 정규화, BPM 검출은 기본 비활성화이며 비트 매칭도 기본 비활성화입니다.
+크로스페이드는 `simple` 모드로 기본 활성화입니다. 미리 로드한 모든 곡을 추가로 디코딩해야 하는 무음 제거와 정규화, `automix`는 기본 비활성화입니다. 대기 중인 다음 곡으로 이어 재생하는 갭리스 전환은 항상 켜져 있습니다.
 
 다음 곡이 로컬 파일이 아니면 크로스페이드는 이전 곡이 끝나기 최소 `handoffBridgeMs` 전에 끝납니다. 핸드오프 때 다음 곡은 스트림을 다시 여는데, 그동안 이미 믹싱된 이전 곡 뒤쪽 오디오가 재생되므로 느린 소스에서도 소리가 끊기지 않습니다. `0`으로 두면 전체 구간을 쓰는 대신 느린 소스에서 짧게 끊길 수 있습니다. 별도 REST 설정 API는 없습니다.
 
 ## 곡 전환 및 오디오 처리
 
-### 비트 매칭 켜기
+### 오토믹스 켜기
 
-비트 매칭에는 크로스페이드, BPM 검출, 비트 매칭이 모두 활성화되어 있어야 합니다. `/mixer/bpm`에서 검출과 매칭을 함께 활성화할 수 있습니다.
+크로스페이드에는 두 가지 모드가 있습니다. `simple`은 설정한 커브로 시간만큼 페이드하고, `automix`는 두 곡의 템포·조성·에너지를 분석(미리 로드한 곡마다 디코딩 1회 추가)해 템포가 맞으면 비트 매칭을 하며 곡 쌍마다 전환 소리를 고릅니다. 부분 업데이트 한 번으로 바꿉니다.
 
 ```http
-POST /mixer/bpm
+PATCH /mixer/123456789012345678
 Authorization: <Lavalink password>
 Content-Type: application/json
 
 {
-	"guildId": "123456789012345678",
-	"enabled": true,
-	"beatmatchEnabled": true,
-	"scanMs": 30000,
-	"maxTempoChange": 0.08,
-	"minConfidence": 0.30
+	"crossfade": { "enabled": true, "durationMs": 6000, "mode": "automix" }
 }
 ```
 
-`/mixer/beatmatch`는 매칭만 변경하며 BPM 검출을 켜지 않습니다. 크로스페이드를 꺼 두었다면 `/mixer/crossfade`에서도 활성화합니다.
+오토믹스에는 크로스페이드가 켜져 있어야 합니다. 무음 제거는 독립 기능이라 `silenceSkip.enabled`를 어느 모드와도 함께 쓸 수 있고, 켜져 있으면 페이드 구간을 잡기 전에 이전 곡의 무음 꼬리를 먼저 잘라냅니다.
+
+| 설정 조합 | 동작 |
+| --- | --- |
+| 아무것도 켜지 않음 | 갭리스 전환만 |
+| `silenceSkip`만 | 갭리스 전환 + 무음 제거 |
+| `crossfade` simple | 커브에 따른 시간 페이드 |
+| `crossfade` automix | 템포를 읽는 페이드 + EQ·필터·이펙트 선택 |
+| 어느 크로스페이드 모드든 `silenceSkip`과 함께 | 위와 같되 잘라낸 구간 기준 |
+
+### 오토믹스가 전환을 만드는 방식
+
+아래 플래너가 구간, 템포 동기화 가능 여부, 핸드오프를 정합니다. 그 위에서 오토믹스는 템포 신뢰도, 조성 충돌, 에너지 추세, 이전 곡이 얼마나 갑자기 끝나는지를 보고 곡 쌍마다 서로 독립인 네 축에서 모드를 하나씩 고릅니다.
+
+| 축 | 모드 (전송되는 값) |
+| --- | --- |
+| 볼륨 | `smoothCrossfade`, `overlap`, `fadeInFadeOut`, `cutInFadeOut`, `fadeInCutOut` |
+| EQ | `centerBassSwap`, `endBassSwap`, `startBassSwap`, `threeBandFade`, `quickBassCut` |
+| 필터 | `none`, `lowpassOut`, `lowpassIn`, `lowpassInLowpassOut`, `lowpassInHighpassOut` |
+| 이펙트 | `none`, `reverbOutCenter`, `reverbCutEnd`, `reverbOutEnd`, `echoHalfCutEnd` |
+
+구간이 길수록 고를 수 있는 모드가 늘어납니다. EQ 모드는 2.5초, 3밴드 페이드와 이중 스윕은 3.5초가 필요하고 2.5초 미만이면 `quickBassCut`만 쓰입니다. 컷 엔드 이펙트와 `overlap` 볼륨, `threeBandFade`와 다음 곡 로우패스처럼 절대 함께 고르지 않는 조합도 있습니다. 축마다 길드에서 최근 몇 번의 선택을 기억하며, 거의 비슷한 대안이 있을 때만 반복에 감점을 줍니다. 선택은 곡 쌍마다 한 번 고정되므로 폴링이 반복돼도 바뀌지 않습니다. `DOWNBEAT_CUT`은 10 ms 마디 컷을 그대로 쓰며 `fadeInCutOut` / `quickBassCut` / `none` / `none`으로 보고됩니다.
+
+리버브·에코 꼬리는 다음 곡으로 핸드오프된 뒤에도 이어지며, 곡이 바뀌거나 재생이 멈추거나 겹침이 중단되면 끝납니다. 전환마다 `overlapStart` 이벤트와 Lavalink 로그 한 줄에 고른 축과 근거가 남습니다.
 
 ### 전환 방식이 정해지는 과정
 
@@ -205,7 +225,7 @@ Content-Type: application/json
 4. 서버가 전환한 뒤 `handoffType: "CROSSFADE"` 또는 `"GAPLESS"`인 `MixerAdvancedEvent`를 보냅니다.
 5. 봇이 같은 곡을 다시 재생하지 않고 로컬 큐를 동기화합니다.
 
-프리페치 구간은 `crossfadeMs + 7000` ms입니다. BPM 검출과 비트 매칭을 켜면 `crossfadeMs + min(2 * bpmScanMs + 7000, 120000)` ms로 늘어납니다. 짧은 곡에는 500 ms의 안정화 지연이 있으며 리셋 유예 시간에 따라 발송이 더 늦어질 수 있습니다.
+프리페치 구간은 `crossfadeMs + 7000` ms입니다. 오토믹스 모드에서는 `crossfadeMs + min(2 * bpmScanMs + 7000, 120000)` ms로 늘어납니다. 짧은 곡에는 500 ms의 안정화 지연이 있으며 리셋 유예 시간에 따라 발송이 더 늦어질 수 있습니다.
 
 새 작업마다 새 키를 사용하고 같은 요청을 재시도할 때만 키를 재사용합니다. 서버는 길드별 최근 작업 지문 64개를 메모리에 저장합니다. 저장된 키와 지문이 일치하면 중복 응답을 반환하고, 지문이 다르면 HTTP 422를 반환합니다. 새 요청의 에포크가 이전 값보다 낮으면 HTTP 409이며 같은 에포크는 허용합니다. 리셋, 캐시 퇴출, 프로세스 재시작 이후에는 중복 방지 범위가 제한됩니다.
 
@@ -251,13 +271,7 @@ Content-Type: application/json
 
 | 메서드 | 경로 | 요청 |
 | --- | --- | --- |
-| `POST` | `/mixer/crossfade` | `{ guildId, enabled, durationMs?, curve? }`, 500–30000 ms, 커브 `equalPower`/`linear`/`sCurve` |
-| `POST` | `/mixer/fade-in` | `{ guildId, durationMs }`, 0–10000 ms |
-| `POST` | `/mixer/bpm` | `{ guildId, enabled, scanMs?, beatmatchEnabled?, maxTempoChange?, minConfidence? }` |
-| `POST` | `/mixer/key` | `{ guildId, enabled, scanMs? }` |
-| `POST` | `/mixer/beatmatch` | `{ guildId, enabled, maxTempoChange?, minConfidence? }` |
-| `POST` | `/mixer/silence` | `{ guildId, enabled, thresholdDb?, minSoundMs?, headScanMs?, tailScanMs?, tailConfirmMs? }` |
-| `POST` | `/mixer/normalization` | `{ guildId, enabled, targetLufs? }` |
+| `PATCH` | `/mixer/{guildId}` | 부분 업데이트이며 모든 섹션과 필드가 선택입니다: `{ crossfade?: { enabled?, durationMs?, curve?, mode? }, normalization?: { enabled?, targetLufs? }, silenceSkip?: { enabled?, thresholdDb?, minSoundMs?, headScanMs?, tailScanMs?, tailConfirmMs? }, key?: { enabled?, scanMs? } }`. 길이 500–30000 ms, 커브 `equalPower`/`linear`/`sCurve`, 모드 `simple`/`automix`. 빈 본문이나 알 수 없는 커브·모드는 400을 반환하며 아무것도 바꾸지 않습니다. |
 | `POST` | `/mixer/announce` | `{ guildId, identifier?, encodedTrack?, duckLevel?, gain?, mode?, channel? }`, HTTP 202 |
 | `POST` | `/mixer/announce/cancel` | `{ guildId }` |
 | `DELETE` | `/mixer/announce/queue?guildId=...` | 길드 ID 쿼리 |
@@ -271,7 +285,7 @@ Content-Type: application/json
 { "op": "mixer", "type": "MixerNeedNextTrackEvent", "guildId": "123", "remainingMs": 12000, "currentTrackEncoded": "..." }
 
 // 비트 매칭 시작. 전체 전환 시간에는 다음 곡만 재생하는 속도 복구 구간도 포함됩니다.
-{ "op": "mixer", "type": "overlapStart", "guildId": "123", "crossfadeMs": 4500, "overlapMs": 4000, "recoveryMs": 500, "handoffInMs": 4500, "incomingStartMs": 13520, "beatMatched": true, "fadeBeats": 8, "targetBpm": 120.0, "rateRatio": 1.016, "transitionKind": "beat_matched", "track": { "identifier": "next-track", "title": "Next track" } }
+{ "op": "mixer", "type": "overlapStart", "guildId": "123", "crossfadeMs": 4500, "overlapMs": 4000, "recoveryMs": 500, "handoffInMs": 4500, "incomingStartMs": 13520, "beatMatched": true, "mode": "automix", "axes": { "volume": "smoothCrossfade", "eq": "centerBassSwap", "filter": "none", "effect": "reverbOutEnd" }, "axesReason": "F=4000ms sync=true clash=false rising=false falling=false hardEnd=false beatSure=true noData=false", "axesScore": 0.55, "fadeBeats": 8, "targetBpm": 120.0, "rateRatio": 1.016, "transitionKind": "beat_matched", "track": { "identifier": "next-track", "title": "Next track" } }
 
 // 서버는 이미 다음 곡으로 전환했습니다. 로컬 큐를 동기화합니다.
 { "op": "mixer", "type": "MixerAdvancedEvent", "guildId": "123", "epoch": 2, "encodedTrack": "...", "handoffType": "CROSSFADE", "handoffId": "550e8400-e29b-41d4-a716-446655440000" }
@@ -303,19 +317,20 @@ Content-Type: application/json
 - 겹침 오디오가 들리지 않으면 `mixerFilterActive`, `nextTrackIdentifier`, `subTrackIdentifier`를 확인합니다.
 - 큐 소유권이나 분석이 멈춘 것 같으면 `state`, `lastKnownEpoch`, `hasNext`, `analysisState`를 확인합니다. `analysisState`는 진행 중인 분석이나 다음 곡 슬롯을 반영합니다. `ready`가 BPM 그리드 준비까지 보장하지는 않습니다.
 - 최근 전환 결정과 진행 중인 핸드오프 시간은 `transitionKind`, `decisionReason`, `crossfadeHandoffInMs`로 확인합니다. `beat_matched`는 선택한 계획이므로 완료 이벤트에서도 폴백 여부를 확인합니다.
+- 설정된 모드는 `crossfadeMode`, 지금 진행 중인 오토믹스 전환의 볼륨·EQ·필터·이펙트 모드는 `currentTransition`으로 확인합니다(대기 중이거나 simple이면 null).
 - `currentTrackBpm`을 표시하기 전에 `currentTrackBpmIdentifier`가 현재 곡과 일치하는지 확인합니다. 분석이 진행 중이거나 비활성화된 경우 BPM·게인 값이 아직 없을 수 있습니다.
 
 `POST /mixer/analyze`는 탐색 가능한 후보곡의 활성화된 무음·BPM·조성·전환 특성 캐시를 단일 트랙 오픈으로 미리 채웁니다. HTTP `202`는 비동기 접수를 뜻하며 분석 완료를 의미하지 않습니다. 무음이나 BPM 분석이 활성화된 10분 이하의 탐색 가능한 곡은 순차 단일 패스 과정에서 정규화 음량도 함께 계산하므로, 이후 장전 시 추가 오픈이 발생하지 않습니다. 모든 분석은 실제 메인·서브 재생과 격리된 전용 디코더에서 수행됩니다.
 
 ## 조성 추정
 
-BPM·비트 매칭과 독립적으로 조성 분석을 활성화할 수 있습니다.
+크로스페이드 모드와 독립적으로 조성 분석을 활성화할 수 있습니다.
 
 ```http
-POST /mixer/key
+PATCH /mixer/123456789012345678
 Content-Type: application/json
 
-{"guildId":"123456789012345678","enabled":true,"scanMs":30000}
+{"key":{"enabled":true,"scanMs":30000}}
 ```
 
 `GET /mixer/info`의 `keyDetectionSupported: true`로 지원 여부를 확인하고,

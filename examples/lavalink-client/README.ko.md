@@ -88,39 +88,41 @@ Content-Type: application/json
 `application.yml`의 `mixer:`는 길드 믹서를 만들 때의 기본값입니다. 실행 중에는 필요한 길드별 설정을 REST로 보냅니다. 교체 플레이어로 믹서가 다시 만들어지거나 서버가 재시작되면 봇이 원하는 설정을 다시 적용합니다.
 
 ```http
-POST /mixer/crossfade
+PATCH /mixer/123456789012345678
 Authorization: <Lavalink password>
 Content-Type: application/json
 
-{"guildId":"123456789012345678","enabled":true,"durationMs":5000,"curve":"equalPower"}
+{"crossfade":{"enabled":true,"durationMs":5000,"curve":"equalPower","mode":"simple"}}
 ```
 
-`curve`는 `equalPower`(기본), `linear`, `sCurve`를 받습니다. 긴 페이드에서 두 곡이 대부분의 시간 동안 함께 크게 들리는 게 싫다면 `sCurve`를 사용합니다.
+`curve`는 `equalPower`(기본), `linear`, `sCurve`를 받습니다(`simple` 모드에만 적용). 긴 페이드에서 두 곡이 대부분의 시간 동안 함께 크게 들리는 게 싫다면 `sCurve`를 사용합니다.
+
+템포를 읽는 전환을 쓰려면 `mode`를 `automix`로 바꿉니다. 템포가 맞으면 비트 매칭을 하고, 곡 쌍마다 볼륨·EQ·필터·이펙트 모드를 고릅니다. 크로스페이드가 켜져 있어야 하며 미리 로드한 곡마다 분석 디코딩이 한 번 더 듭니다. 고른 모드는 `/mixer/state`의 `currentTransition`이나 `overlapStart.axes`에서 확인합니다.
 
 ```http
-POST /mixer/bpm
+PATCH /mixer/123456789012345678
 Authorization: <Lavalink password>
 Content-Type: application/json
 
-{"guildId":"123456789012345678","enabled":true,"beatmatchEnabled":true,"scanMs":30000,"maxTempoChange":0.08,"minConfidence":0.30}
+{"crossfade":{"mode":"automix"}}
 ```
 
-두 요청으로 크로스페이드·BPM 검출·비트 매칭을 함께 켭니다. `/mixer/beatmatch`만 호출하면 BPM 검출은 켜지지 않습니다. 무음 제거와 음량 정규화는 별도로 켭니다.
+섹션과 필드는 모두 선택이며, 거부된 값이 있으면 아무것도 바뀌지 않습니다. 무음 제거와 음량 정규화는 같은 요청이나 별도 요청으로 켭니다.
 
 ```http
-POST /mixer/silence
+PATCH /mixer/123456789012345678
 Authorization: <Lavalink password>
 Content-Type: application/json
 
-{"guildId":"123456789012345678","enabled":true,"thresholdDb":-60,"minSoundMs":120,"headScanMs":15000,"tailScanMs":15000,"tailConfirmMs":1000}
+{"silenceSkip":{"enabled":true,"thresholdDb":-60,"minSoundMs":120,"headScanMs":15000,"tailScanMs":15000,"tailConfirmMs":1000}}
 ```
 
 ```http
-POST /mixer/normalization
+PATCH /mixer/123456789012345678
 Authorization: <Lavalink password>
 Content-Type: application/json
 
-{"guildId":"123456789012345678","enabled":true,"targetLufs":-14}
+{"normalization":{"enabled":true,"targetLufs":-14}}
 ```
 
 설정 응답이 성공해도 현재 곡과 다음 곡의 분석 결과가 이미 준비된 것은 아닙니다. 추가 디코딩은 CPU·네트워크·분석 워커를 사용합니다. 처음에는 일반 크로스페이드로 연동을 확인하고 BPM·무음·정규화를 차례로 켜면 문제 지점을 구분하기 쉽습니다.
@@ -184,7 +186,7 @@ sequenceDiagram
 	Mixer-->>Bot: overlapEnd
 ```
 
-일반 프리페치 구간은 `crossfadeMs + 7000` ms입니다. BPM 검출과 매칭이 켜져 있으면 `crossfadeMs + min(2 * bpmScanMs + 7000, 120000)` ms입니다. 기본 5초 페이드·30초 BPM 스캔에서는 72000 ms 남았을 때 요청할 수 있습니다. 짧은 곡에는 500 ms 안정화 지연이 있으며 리셋 유예가 발송을 더 늦출 수 있습니다.
+일반 프리페치 구간은 `crossfadeMs + 7000` ms입니다. 오토믹스 모드에서는 `crossfadeMs + min(2 * bpmScanMs + 7000, 120000)` ms입니다. 기본 5초 페이드·30초 BPM 스캔에서는 72000 ms 남았을 때 요청할 수 있습니다. 짧은 곡에는 500 ms 안정화 지연이 있으며 리셋 유예가 발송을 더 늦출 수 있습니다.
 
 JIT 판단에는 알려진 곡 길이가 필요합니다. 길이를 모르는 라이브 스트림에서는 일반 곡처럼 종료 전 이벤트를 기대하지 않습니다. 봇이 다음 항목을 미리 알면 이벤트 없이 장전할 수 있지만, 장전 자체가 현재 스트림을 즉시 끝내지는 않습니다. 실제 끝·무음 감지나 사용자 오버라이드에 따라 전환합니다.
 

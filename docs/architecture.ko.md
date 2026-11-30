@@ -92,7 +92,7 @@ flowchart LR
 | --- | --- |
 | 상태 머신 (`PlaybackState`) | `IDLE`, `PLAYING`, `ARMED`, `NO_NEXT` |
 | 멱등성 & 에포크 게이트 (`EpochGate`) | 최근 64개 `Idempotency-Key` 지문을 `LinkedHashMap`에 유지 (`Duplicate` vs `PayloadMismatch` → HTTP 422); 구 에포크 거부(`Stale` → HTTP 409 `STALE_EPOCH`); `reset` 직후 `windowOpenGraceMs` 동안 `PreResetArrival` 반환(60초를 넘는 값은 60초로 제한). `arm`은 현재 재생 트랙을 기준으로 `outgoingEndPositionMs`를 검증하기 전에 `EpochGate.peek`으로 기등록 키를 먼저 확인하며, 활성 크로스페이드 중단을 위해 `lock`을 잠시 해제했다가 재진입할 때 제어 명령 시퀀스 번호를 재확인해 그사이 다른 제어 명령이 실행되었으면(멱등성 키는 기록된 채로 유지하고) HTTP 409 `SUPERSEDED`를 반환 |
-| REST 엔드포인트 (`MixerRestHandler`) | `/mixer/info`, `/mixer/state`, `/mixer/analyze`, `/mixer/reset`, `/mixer/queue/{arm,invalidate,override}`, `/mixer/{crossfade,fade-in,normalization,silence,bpm,key,beatmatch}`, `/mixer/announce`, `/mixer/announce/{queue,cancel}` |
+| REST 엔드포인트 (`MixerRestHandler`) | `/mixer/info`, `/mixer/state`, `/mixer/analyze`, `/mixer/reset`, `/mixer/queue/{arm,invalidate,override}`, `PATCH /mixer/{guildId}`(crossfade·normalization·silenceSkip·key 부분 업데이트), `/mixer/announce`, `/mixer/announce/{queue,cancel}` |
 | WebSocket 이벤트 (`{op: "mixer"}`) | `MixerNeedNextTrackEvent`, `MixerAdvancedEvent`, `MixerOverriddenEvent`, `overlapStart`, `overlapEnd`, `announceStart`, `announceEnd` |
 
 ---
@@ -123,6 +123,20 @@ flowchart LR
   - `NormalizationGain`은 K-가중 음량으로 선형 게인을 산출하며(기본 감쇠 전용), 첫 8초 임시 추정(`normProvisional`) 후 전체 트랙 LUFS가 확정되면 `NORM_RAMP_MS` 동안 부드럽게 램프합니다.
 
 ---
+
+## 크로스페이드 모드와 오토믹스 축
+
+`crossfadeMode`는 `simple`(`crossfadeCurve`를 따르는 시간 페이드, 레시피 없음) 또는 `automix`입니다. 대기 중인 다음 곡으로의 갭리스 전환은 모드가 아니라 항상 동작합니다. `planCrossfadeLocked`는 simple에서 기존 `TrimTransition` 구간을, automix에서 `planAutomixLocked`를 사용합니다.
+
+1. 적응형 플래너(다음 곡이 없거나 탐색 불가이거나 분석된 앞부분 밖에서 시작하면 단순 구간)가 구간·템포 동기화·핸드오프·복귀 구간을 정합니다. 플래너 레시피는 `fadeSamples`(두 곡이 겹치는 페이드, 복귀 구간만큼 `totalSamples`보다 짧음)를 가집니다.
+2. `DOWNBEAT_CUT`은 축을 넣을 여지가 없으므로 기존 레시피를 유지하고 `reportedAxes = fadeInCutOut / quickBassCut / none / none`만 보고합니다.
+3. 그 외에는 `AutomixAxisSelector`가 자격을 통과한 볼륨 × EQ × 필터 × 이펙트 조합(최대 625개)에 점수를 매깁니다. 게이트는 구간 길이(`MID_GATE_MS` 2.5초, `LONG_GATE_MS` 3.5초), 동기화, 조성 충돌, 비트 신뢰도에 따르고, 축 간 금지 규칙이 컷 엔드 이펙트와 `overlap` 같은 조합을 제거합니다. 축별 반복 감점은 `TransitionMemory.historyAxes` 기준으로 그 축의 최선 대안과 점수 차가 0.15 이내일 때만 적용되며 동점은 시드로 결정적으로 정합니다.
+4. `AxisSelectionCache`(길드 락 하에서만 접근)는 `(outgoing, incoming, advanceSeq)` 트랙 정체성별로 선택을 하나만 유지하고, 재사용 전에 현재 입력으로 게이트를 다시 검사하므로 폴링이 반복돼도 조합이 흔들리지 않습니다. `TransitionMemory.recordAxes`는 오버랩이 시작될 때 한 번만 실행됩니다.
+5. `AutomixRecipeBuilder`가 축을 볼륨 램프, `EqBandRamp`, 로그 주파수 `FilterCutoff` 스윕, `EffectSend` 램프, 컷 엔드 이펙트용 `DryCut`, `CutIn` 게이트로 바꿉니다. 수치는 모두 이 파일에 있습니다.
+
+`axes != null`인 레시피는 `MixerFilter`에서 오토믹스 분기를 타고, 축이 없는 레시피는 기존 경로를 그대로 탑니다(`SimpleModeGoldenTest`가 출력을 고정). 필터마다 하나씩 미리 할당된 `AutomixChainProcessor`가 청크마다 필터 스윕, EQ(200 Hz LR4 2밴드 또는 250 Hz / 2.5 kHz `Crossover3BandLR4`), 정규화 뒤·페이더 앞의 이펙트 센드, 페이더와 10 ms 드라이 컷·컷 인 게이트(샘플 단위), 마지막으로 웻 신호를 처리합니다. 청크를 1024샘플 구간으로 나눠 오디오 스레드에서 버퍼가 늘어나지 않습니다.
+
+`TransitionEffectBus`는 `IDLE`, `ACTIVE`, `DRAINING`, 30 ms `RELEASING` 상태를 거칩니다. 레시피에 이펙트가 있으면 시작하고, 레시피 샘플이 `fadeSamples`를 지나면(그 뒤 센드는 0) 꼬리를 흘려보내며, 꼬리 상한(리버브 2.5초, 에코 `min(8.7 × 지연, 4초)`, 둘 다 마지막 0.5초 선형 릴리스)에서 끝납니다. 제어 쪽은 OR로 합쳐지는 명령 비트(`requestRelease`, `setOwner`, `requestReset`)로만 통신하므로 명령이 몰려도 하나도 사라지지 않습니다. 핸드오프는 `setOwner(clone)`을 호출하며, 메인 트랙이 이전 곡이거나 그 클론인 동안 꼬리가 유지되고 다른 곡이 재생되거나 정지·시크·중단·파괴되면 릴리스됩니다.
 
 ## Adaptive Automix 엔진
 

@@ -144,7 +144,12 @@ internal object AutomixAxisSelector {
             return false
         }
         // The riser is the effect slot's other occupant, and it would sound over the incoming track alone after a center cut.
-        if (a.filter == FilterMode.NOISE_OUT_END && (a.effect != EffectMode.NONE || a.volume == VolumeMode.CENTER_CUT)) return false
+        // Over two tracks held at full level the wideband riser masks the beats the overlap is there to line up.
+        if (a.filter == FilterMode.NOISE_OUT_END &&
+            (a.effect != EffectMode.NONE || a.volume == VolumeMode.CENTER_CUT || a.volume.isOverlapping)
+        ) {
+            return false
+        }
         // The outgoing track is cut at mid-window, so there is no dry left for an effect to follow.
         if (a.volume == VolumeMode.CENTER_CUT && a.effect != EffectMode.NONE) return false
         return true

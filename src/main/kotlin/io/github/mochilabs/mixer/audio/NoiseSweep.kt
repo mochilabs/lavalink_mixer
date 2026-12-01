@@ -25,12 +25,13 @@ class NoiseSweep : TransitionEffectProcessor {
     override val tailDone: Boolean get() = tail.done
 
     init {
-        tail.configure(1)
+        tail.configure(FADE_SAMPLES)
         setBand(0f)
     }
 
+    /** The tail is the 30 ms stop fade, whatever the recipe asks; the bus must not reset before it ends. */
     override fun configure(p: EffectParams) {
-        tail.configure(1)
+        tail.configure(FADE_SAMPLES)
     }
 
     override fun beginTail() {
@@ -148,7 +149,8 @@ class NoiseSweep : TransitionEffectProcessor {
         /** Send level at which the band-pass reaches [HIGH_HZ]; the recipe's noise peak. */
         const val PEAK_LEVEL = 0.7f
         private const val GAIN = 0.6f
-        private const val FADE_SAMPLES = 1_440 // 30 ms
+        /** Stop fade length (30 ms), which is also the whole tail. */
+        const val FADE_SAMPLES = 1_440
         private const val SEED_L = 0x1F123BB5
         private const val SEED_R = 0x2545F491
         private const val INT_TO_UNIT = 1f / 2_147_483_648f

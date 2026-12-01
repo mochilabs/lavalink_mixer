@@ -94,7 +94,8 @@ internal object AutomixRecipeBuilder {
             VolumeMode.FADE_IN_CUT_OUT -> last
             VolumeMode.CENTER_CUT -> centerCutSample(f, beatPeriodSamples?.takeIf { it > 0.0 }?.times(BEATS_PER_BAR))
             VolumeMode.FADE_IN_CUT_OUT_BAR_BEFORE, VolumeMode.OVERLAP_CUT_OUT_BAR_BEFORE ->
-                (f - bar.roundToLong()).coerceIn(f / 2, last)
+                // min first: on a window shorter than two cut ramps, last < f/2 and coerceIn would throw.
+                max(min(f - bar.roundToLong(), last), min(f / 2, last))
             else -> null
         }
         val effectCut = effectCutSample(f, axes.effect)
@@ -331,11 +332,11 @@ internal object AutomixRecipeBuilder {
         var length = NOISE_BARS * bar
         if (f - length < f * NOISE_MIN_START) length = bar
         if (f - length < f * NOISE_MIN_START) length = f * NOISE_FALLBACK_LENGTH
-        val start = (f - length.roundToLong()).coerceIn(0L, f - NOISE_CUT_SAMPLES - 1)
-        val peak = (f - NOISE_CUT_SAMPLES).coerceAtLeast(start + 1)
+        val start = (f - length.roundToLong()).coerceIn(0L, (f - NOISE_CUT_SAMPLES - 1).coerceAtLeast(0L))
+        val peak = (f - NOISE_CUT_SAMPLES).coerceIn(start, f)
         out += ParamAutomation.EffectSend(start, peak, 0f, NOISE_PEAK, RampCurve.LINEAR)
         out += ParamAutomation.EffectSend(peak, f, NOISE_PEAK, 0f, RampCurve.LINEAR)
-        return EffectParams(EffectType.NOISE, 0, 0f, 0f, 1)
+        return EffectParams(EffectType.NOISE, 0, 0f, 0f, NoiseSweep.FADE_SAMPLES)
     }
 
     /** Echo (feedback 0.45, filtered loop) or delay (feedback 0.3, open loop) at a fraction of the beat. */

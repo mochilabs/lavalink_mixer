@@ -92,7 +92,7 @@ class AutomixAxisSelectorTest {
                 )) ||
                 (a.eq == EqMode.THREE_BAND_FADE && a.volume !in setOf(VolumeMode.SMOOTH_CROSSFADE, VolumeMode.OVERLAP)) ||
                 (a.eq == EqMode.NONE && a.volume.isOverlapping) ||
-                (a.filter == FilterMode.NOISE_OUT_END && (a.effect != EffectMode.NONE || a.volume == VolumeMode.CENTER_CUT)) ||
+                (a.filter == FilterMode.NOISE_OUT_END && (a.effect != EffectMode.NONE || a.volume == VolumeMode.CENTER_CUT || a.volume.isOverlapping)) ||
                 // A high-passed incoming track brings its bass late; a high-passed outgoing one loses it early.
                 (a.filter.highpassesIncoming && a.eq !in setOf(EqMode.END_BASS_SWAP, EqMode.NONE, EqMode.BASS_FADE_OUT)) ||
                 (a.filter.highpassesIncoming && a.volume in setOf(
@@ -210,6 +210,23 @@ class AutomixAxisSelectorTest {
         // Short window: EQ is quickBassCut every time, volume is smoothCrossfade every time.
         assertTrue(history.eq.all { it == EqMode.QUICK_BASS_CUT })
         assertTrue(history.volume.all { it == VolumeMode.SMOOTH_CROSSFADE })
+    }
+
+    @Test
+    fun `synced pairs never get the noise riser over two full-level tracks`() {
+        // The beat-alignment output tests pin their axes, so this is where the selector's own synced picks are checked:
+        // a wideband riser over an overlap would mask the beats the sync lines up.
+        var synced = 0
+        for (ctx in situations()) if (ctx.sync) {
+            synced++
+            var history = none
+            repeat(12) { i ->
+                val a = AutomixAxisSelector.select(ctx, history, seed = i * 31 + ctx.fadeMs.toInt()).axes
+                assertFalse(a.filter == FilterMode.NOISE_OUT_END && a.volume.isOverlapping, a.describe())
+                history = history.plus(a)
+            }
+        }
+        assertTrue(synced > 0)
     }
 
     @Test

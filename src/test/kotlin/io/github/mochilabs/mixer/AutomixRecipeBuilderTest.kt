@@ -33,6 +33,16 @@ class AutomixRecipeBuilderTest {
     ) = ResolvedAxes(v, e, fi, x)
 
     @Test
+    fun `every axis combination builds on windows too short for its gates`() {
+        // The selector never picks these, but forced axes skip its gates; the builder must clamp, not throw.
+        for (tiny in listOf(1L, 100L, 480L, 960L, 2_000L)) for (a in allAxes()) {
+            val r = AutomixRecipeBuilder.build(base, tiny, a, null, 24_000.0)
+            assertEquals(tiny, r.fadeSamples, a.describe())
+            for (s in listOf(0L, tiny / 2, tiny)) assertTrue(r.effectSendAt(s) in 0f..1f, "${a.describe()} f=$tiny s=$s")
+        }
+    }
+
+    @Test
     fun `every axis combination builds a bounded finite recipe`() {
         for (a in allAxes()) {
             val r = build(a)

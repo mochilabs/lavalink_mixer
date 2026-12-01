@@ -203,7 +203,7 @@ class TransitionEffectsDspTest {
         }
     }
 
-    private fun noiseParams() = EffectParams(EffectType.NOISE, 0, 0f, 0f, 1)
+    private fun noiseParams() = EffectParams(EffectType.NOISE, 0, 0f, 0f, NoiseSweep.FADE_SAMPLES)
 
     /** Left channel of [chunks] chunks of the riser at a constant send [level]. */
     private fun riser(level: Float, chunks: Int, n: NoiseSweep = NoiseSweep().apply { configure(noiseParams()) }): FloatArray {

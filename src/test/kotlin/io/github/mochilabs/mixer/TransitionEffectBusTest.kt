@@ -87,6 +87,31 @@ class TransitionEffectBusTest {
     }
 
     @Test
+    fun `a riser stopped while loud fades over its full 30 ms across chunks instead of cutting`() {
+        val bus = TransitionEffectBus().apply { ensureAllocated() }
+        val main = track()
+        val base = TransitionRecipe(TransitionStrategy.ABSOLUTE_FALLBACK, fade + 24_000, BeatSyncConfig(false, 0f))
+        val r = AutomixRecipeBuilder.build(
+            base, fade, ResolvedAxes(VolumeMode.SMOOTH_CROSSFADE, EqMode.START_BASS_SWAP, FilterMode.NOISE_OUT_END, EffectMode.NONE),
+            null, 24_000.0,
+        )
+        bus.onRecipe(r, main)
+        var at = 0L
+        while (at < fade - 20_000) { bus.step(r, at, main); at += chunk }
+        assertTrue(bus.wetPeak() > 0.05f, "riser loud before the stop")
+        // The track is skipped: the recipe goes away mid-riser.
+        bus.onRecipe(null, main)
+        bus.step(null, 0L, main, null)
+        // 960 of the 1,440 fade samples have passed; the bus must keep going rather than reset at a third of the level.
+        assertTrue(!bus.isIdle, "bus reset before the fade finished")
+        bus.step(null, 0L, main, null)
+        val rest = 1_440 - chunk
+        for (c in 0..1) for (i in rest until chunk) assertEquals(0f, bus.wet[c][i], "noise after the fade at $i")
+        repeat(2) { bus.step(null, 0L, main, null) }
+        assertTrue(bus.isIdle)
+    }
+
+    @Test
     fun `no effect or no allocation leaves the bus idle`() {
         val noEffect = TransitionEffectBus().apply { ensureAllocated() }
         noEffect.onRecipe(recipe(EffectMode.NONE), track())

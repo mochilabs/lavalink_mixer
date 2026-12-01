@@ -48,7 +48,10 @@ internal object AutomixAxisSelector {
     private const val REPEAT_PENALTY = 0.10f
     private const val DOUBLE_REPEAT_PENALTY = 0.25f
     private const val DENSITY_PENALTY = 0.15f
-    private const val TAPE_STOP_BONUS = 0.35f
+    private const val TAPE_STOP_BONUS = 0.25f
+    private const val RESONANT_BONUS = 0.3f
+    private const val DISTANCE_BONUS = 0.4f
+    private const val ECHO_FREE_BONUS = 0.35f
 
     /**
      * Spread of the per-pair hash added to every score. Combinations within this much of the best take
@@ -95,7 +98,7 @@ internal object AutomixAxisSelector {
 
     private fun filterOk(f: FilterMode, c: SelectorInputs): Boolean = when (f) {
         FilterMode.NONE -> true
-        FilterMode.LOWPASS_OUT, FilterMode.LOWPASS_IN -> c.fadeMs >= MID_GATE_MS
+        FilterMode.LOWPASS_OUT, FilterMode.LOWPASS_IN, FilterMode.RESONANT_LOWPASS_OUT, FilterMode.DISTANCE_OUT -> c.fadeMs >= MID_GATE_MS
         FilterMode.LOWPASS_IN_LOWPASS_OUT, FilterMode.LOWPASS_IN_HIGHPASS_OUT -> c.fadeMs >= LONG_GATE_MS
         FilterMode.HIGHPASS_IN, FilterMode.HIGHPASS_OUT, FilterMode.HIGHPASS_HALF_OUT -> c.fadeMs >= MID_GATE_MS
         FilterMode.HIGHPASS_IN_HIGHPASS_OUT, FilterMode.HIGHPASS_IN_LOWPASS_OUT -> c.fadeMs >= LONG_GATE_MS
@@ -108,6 +111,8 @@ internal object AutomixAxisSelector {
         EffectMode.REVERB_CUT_END -> c.fadeMs >= MID_GATE_MS && !c.sync
         // The stop needs a window long enough to hear a slowdown, and no tempo at all.
         EffectMode.TAPE_STOP -> c.fadeMs >= MID_GATE_MS
+        // A fixed 360 ms delay needs no beat grid, only room for the build-up and a few repeats.
+        EffectMode.ECHO_FREE_OUT_END -> c.fadeMs >= MID_GATE_MS
         // Echo and delay: a sure beat, no tempo sync, and room for two beats. Longer delays than a half beat must
         // also fit the 650 ms line, or the builder would clamp them off the beat grid (one beat needs about 92 bpm).
         else -> c.beatSure && !c.sync && c.fadeMs.toDouble() >= 2.0 * c.beatMs + 500.0 &&
@@ -150,9 +155,8 @@ internal object AutomixAxisSelector {
         // when it starts (a volume mode that cuts it) or it would jump back up. It also needs the outgoing signal
         // whole: a high-pass would leave a thin hiss to slow down, and a low-pass a dull one.
         if (a.effect == EffectMode.TAPE_STOP &&
-            (!a.volume.cutsOutgoing || a.filter == FilterMode.LOWPASS_OUT || a.filter.highpassesOutgoing ||
-                a.filter == FilterMode.LOWPASS_IN_LOWPASS_OUT || a.filter == FilterMode.LOWPASS_IN_HIGHPASS_OUT ||
-                a.filter == FilterMode.HIGHPASS_IN_LOWPASS_OUT)
+            (!a.volume.cutsOutgoing ||
+                (a.filter != FilterMode.NONE && a.filter != FilterMode.LOWPASS_IN && a.filter != FilterMode.HIGHPASS_IN))
         ) {
             return false
         }
@@ -161,11 +165,9 @@ internal object AutomixAxisSelector {
         if (a.effect.entersLate && a.eq != EqMode.NONE) return false
         // The riser is the effect slot's other occupant, and it would sound over the incoming track alone after a center cut.
         // Over two tracks held at full level the wideband riser masks the beats the overlap is there to line up.
-        if (a.filter == FilterMode.NOISE_OUT_END &&
-            (a.effect != EffectMode.NONE || a.volume == VolumeMode.CENTER_CUT || a.volume.isOverlapping)
-        ) {
-            return false
-        }
+        if (a.filter == FilterMode.NOISE_OUT_END && a.volume.isOverlapping) return false
+        // Both borrow the effect slot, and after a center cut their send would sound over the incoming track alone.
+        if (a.filter.borrowsEffectSlot && (a.effect != EffectMode.NONE || a.volume == VolumeMode.CENTER_CUT)) return false
         // The outgoing track is cut at mid-window, so there is no dry left for an effect to follow.
         if (a.volume == VolumeMode.CENTER_CUT && a.effect != EffectMode.NONE) return false
         return true
@@ -224,6 +226,12 @@ internal object AutomixAxisSelector {
         if (c.rising && f == FilterMode.LOWPASS_IN) s += 0.25f
         if (c.rising && f == FilterMode.LOWPASS_IN_HIGHPASS_OUT) s += 0.3f
         if (c.falling && f == FilterMode.LOWPASS_OUT) s += 0.25f
+        // The fallback when the beat is unsure: a sweep and a reverb need no tempo, and the resonant peak or the
+        // sense of distance makes it audible without any cut.
+        if (!c.sync && !c.beatSure && !c.noData && f == FilterMode.RESONANT_LOWPASS_OUT) s += RESONANT_BONUS
+        if (c.falling && f == FilterMode.RESONANT_LOWPASS_OUT) s += 0.25f
+        if (!c.sync && !c.beatSure && !c.noData && f == FilterMode.DISTANCE_OUT) s += DISTANCE_BONUS
+        if (c.falling && f == FilterMode.DISTANCE_OUT) s += 0.2f
         // Without any analysis there is still a safe sweep that needs no tempo, key, or energy.
         if (c.noData && f == FilterMode.LOWPASS_OUT) s += 0.35f
         // The riser occupies the effect slot, so it competes with the effect bonuses as well as the sweeps.
@@ -255,6 +263,7 @@ internal object AutomixAxisSelector {
         if (c.falling && x == EffectMode.REVERB_OUT_CENTER) s += 0.3f
         if (c.clash && (x == EffectMode.REVERB_OUT_CENTER || x == EffectMode.REVERB_CUT_END || x == EffectMode.REVERB_OUT_END)) s += 0.15f
         if (c.hardEnd && x.isCutEnd) s += 0.2f
+        if (!c.beatSure && !c.noData && x == EffectMode.ECHO_FREE_OUT_END) s += ECHO_FREE_BONUS
         if (c.noData && x == EffectMode.REVERB_OUT_END) s += 0.2f
         return s
     }

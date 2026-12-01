@@ -97,6 +97,69 @@ class AutomixRecipeBuilderTest {
     }
 
     @Test
+    fun `resonantLowpassOut sweeps the outgoing track down with a resonant peak`() {
+        val r = build(axes(fi = FilterMode.RESONANT_LOWPASS_OUT))
+        assertEquals(FilterType.LOW_PASS, r.filterTypeOf(TrackTarget.OUTGOING))
+        assertEquals(3.0f, r.filterQOf(TrackTarget.OUTGOING))
+        assertNull(r.filterTypeOf(TrackTarget.INCOMING))
+        assertNull(r.effect)
+        val start = r.filterCutoffHz(TrackTarget.OUTGOING, 0L)
+        val end = r.filterCutoffHz(TrackTarget.OUTGOING, f)
+        assertEquals(20_000f, start, 1f)
+        assertEquals(220f, end, 1f)
+        // The plain low-pass sweep stays Butterworth.
+        assertEquals(0.70710677f, build(axes(fi = FilterMode.LOWPASS_OUT)).filterQOf(TrackTarget.OUTGOING), 1e-5f)
+    }
+
+    @Test
+    fun `distanceOut low-passes the outgoing track and adds a short quiet reverb through the effect slot`() {
+        val r = build(axes(fi = FilterMode.DISTANCE_OUT))
+        assertEquals(FilterType.LOW_PASS, r.filterTypeOf(TrackTarget.OUTGOING))
+        assertEquals(1_500f, r.filterCutoffHz(TrackTarget.OUTGOING, f), 1f)
+        val p = assertNotNull(r.effect)
+        assertEquals(EffectType.REVERB, p.type)
+        assertEquals(0.6f, p.rt60Sec)
+        assertEquals(38_400, p.tailMaxSamples)
+        assertEquals(0f, r.effectSendAt((f * 0.1).toLong()), 1e-3f)
+        assertEquals(0.35f, r.effectSendAt(f - 1), 0.01f)
+        assertEquals(0f, r.effectSendAt(f))
+        assertTrue((0 until 20).all { r.effectSendAt(f * it / 20) in 0f..0.35f })
+    }
+
+    @Test
+    fun `echoFreeOutEnd is a fixed 360 ms echo that rises over the last 1_2 s and ignores the beat`() {
+        val noBeat = build(axes(x = EffectMode.ECHO_FREE_OUT_END), beat = null)
+        val fast = build(axes(x = EffectMode.ECHO_FREE_OUT_END), beat = 6_000.0)
+        val slow = build(axes(x = EffectMode.ECHO_FREE_OUT_END), beat = 40_000.0)
+        for (r in listOf(noBeat, fast, slow)) {
+            val p = assertNotNull(r.effect)
+            assertEquals(EffectType.ECHO, p.type)
+            assertEquals(17_280, p.delaySamples)
+            assertEquals(0.4f, p.feedback)
+            assertTrue(p.loopFilter, "the repeats darken in the loop filter")
+            assertEquals(69_120, p.tailMaxSamples)
+            val start = f - 57_600L
+            assertEquals(0f, r.effectSendAt(start - 1))
+            assertEquals(0.75f, r.effectSendAt(f - 1), 0.01f)
+            assertEquals(0f, r.effectSendAt(f))
+            // The dry signal is not cut: the volume mode fades it.
+            assertEquals(1f, r.dryGainAt(f - 1))
+        }
+        // The beat only moves the bass swap; the echo and its send are the same.
+        assertEquals(noBeat.effect, fast.effect)
+        assertEquals(noBeat.effect, slow.effect)
+        for (at in listOf(f - 60_000L, f - 30_000L, f - 1)) assertEquals(noBeat.effectSendAt(at), slow.effectSendAt(at), 1e-6f)
+        // A window shorter than the build-up (forced here; the selector needs 2.5 s) starts at 30% of it.
+        val tiny = AutomixRecipeBuilder.build(base, 60_000L, axes(x = EffectMode.ECHO_FREE_OUT_END), null, null)
+        assertEquals(0f, tiny.effectSendAt((60_000 * 0.3).toLong() - 1))
+        assertTrue(tiny.effectSendAt(60_000 * 6 / 10) > 0f)
+        // The 2.5 s window the selector allows starts at 52%.
+        val gate = AutomixRecipeBuilder.build(base, 120_000L, axes(x = EffectMode.ECHO_FREE_OUT_END), null, null)
+        assertEquals(0f, gate.effectSendAt(120_000 * 5 / 10))
+        assertTrue(gate.effectSendAt(120_000 * 8 / 10) > 0f)
+    }
+
+    @Test
     fun `every axis combination builds on windows too short for its gates`() {
         // The selector never picks these, but forced axes skip its gates; the builder must clamp, not throw.
         for (tiny in listOf(1L, 100L, 480L, 960L, 2_000L)) for (a in allAxes()) {
@@ -142,7 +205,7 @@ class AutomixRecipeBuilderTest {
             }
             assertEquals(0f, r.effectSendAt(f), a.describe())
             assertEquals(0f, r.dryGainAt(f), a.describe())
-            assertEquals(a.effect == EffectMode.NONE && a.filter != FilterMode.NOISE_OUT_END, r.effect == null, a.describe())
+            assertEquals(a.effect == EffectMode.NONE && !a.filter.borrowsEffectSlot, r.effect == null, a.describe())
         }
     }
 

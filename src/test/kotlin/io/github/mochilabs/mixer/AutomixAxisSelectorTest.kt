@@ -92,7 +92,8 @@ class AutomixAxisSelectorTest {
                 )) ||
                 (a.eq == EqMode.THREE_BAND_FADE && a.volume !in setOf(VolumeMode.SMOOTH_CROSSFADE, VolumeMode.OVERLAP)) ||
                 (a.eq == EqMode.NONE && a.volume.isOverlapping) ||
-                (a.filter == FilterMode.NOISE_OUT_END && (a.effect != EffectMode.NONE || a.volume == VolumeMode.CENTER_CUT || a.volume.isOverlapping)) ||
+                (a.filter.borrowsEffectSlot && (a.effect != EffectMode.NONE || a.volume == VolumeMode.CENTER_CUT)) ||
+                (a.filter == FilterMode.NOISE_OUT_END && a.volume.isOverlapping) ||
                 // A high-passed incoming track brings its bass late; a high-passed outgoing one loses it early.
                 (a.filter.highpassesIncoming && a.eq !in setOf(EqMode.END_BASS_SWAP, EqMode.NONE, EqMode.BASS_FADE_OUT)) ||
                 (a.filter.highpassesIncoming && a.volume in setOf(
@@ -237,6 +238,46 @@ class AutomixAxisSelectorTest {
         for (fi in listOf(FilterMode.LOWPASS_OUT, FilterMode.HIGHPASS_OUT, FilterMode.HIGHPASS_HALF_OUT, FilterMode.LOWPASS_IN_LOWPASS_OUT, FilterMode.NOISE_OUT_END)) {
             assertFalse(ok(VolumeMode.FADE_IN_CUT_OUT, fi, inputs(fadeMs = 8000L)), fi.wireName)
         }
+    }
+
+    @Test
+    fun `the unsure-beat fallbacks need only a window long enough, never a tempo`() {
+        val noBeat = inputs(fadeMs = 4000L, outGrid = null, inGrid = null)
+        val unsure = inputs(fadeMs = 4000L, outGrid = grid(120f, 0.2f))
+        for (ctx in listOf(noBeat, unsure)) {
+            for (fi in listOf(FilterMode.RESONANT_LOWPASS_OUT, FilterMode.DISTANCE_OUT)) {
+                assertTrue(AutomixAxisSelector.eligible(ResolvedAxes(VolumeMode.SMOOTH_CROSSFADE, EqMode.CENTER_BASS_SWAP, fi, EffectMode.NONE), ctx), fi.wireName)
+            }
+            assertTrue(AutomixAxisSelector.eligible(ResolvedAxes(VolumeMode.SMOOTH_CROSSFADE, EqMode.CENTER_BASS_SWAP, FilterMode.NONE, EffectMode.ECHO_FREE_OUT_END), ctx))
+        }
+        val short = inputs(fadeMs = 2000L)
+        assertFalse(AutomixAxisSelector.eligible(ResolvedAxes(VolumeMode.SMOOTH_CROSSFADE, EqMode.QUICK_BASS_CUT, FilterMode.RESONANT_LOWPASS_OUT, EffectMode.NONE), short))
+        assertFalse(AutomixAxisSelector.eligible(ResolvedAxes(VolumeMode.SMOOTH_CROSSFADE, EqMode.QUICK_BASS_CUT, FilterMode.DISTANCE_OUT, EffectMode.NONE), short))
+        assertFalse(AutomixAxisSelector.eligible(ResolvedAxes(VolumeMode.SMOOTH_CROSSFADE, EqMode.QUICK_BASS_CUT, FilterMode.NONE, EffectMode.ECHO_FREE_OUT_END), short))
+        // The distance mode brings its own reverb, so it cannot share the effect slot or follow a center cut.
+        assertFalse(AutomixAxisSelector.eligible(ResolvedAxes(VolumeMode.SMOOTH_CROSSFADE, EqMode.CENTER_BASS_SWAP, FilterMode.DISTANCE_OUT, EffectMode.REVERB_OUT_END), unsure))
+        assertFalse(AutomixAxisSelector.eligible(ResolvedAxes(VolumeMode.CENTER_CUT, EqMode.CENTER_BASS_SWAP, FilterMode.DISTANCE_OUT, EffectMode.NONE), unsure))
+        // The tape stop needs the outgoing signal whole, so none of the new outgoing sweeps pair with it.
+        for (fi in listOf(FilterMode.RESONANT_LOWPASS_OUT, FilterMode.DISTANCE_OUT)) {
+            assertFalse(AutomixAxisSelector.eligible(ResolvedAxes(VolumeMode.FADE_IN_CUT_OUT, EqMode.NONE, fi, EffectMode.TAPE_STOP), unsure), fi.wireName)
+        }
+    }
+
+    @Test
+    fun `a pair with an unsure beat gets one of the fallbacks often`() {
+        var hits = 0
+        var total = 0
+        for (seed in 0 until 200) {
+            val ctx = inputs(fadeMs = 4000L, base = TransitionStrategy.DEGRADED_FILTER_SWEEP, outGrid = grid(70f, 0.19f), inGrid = grid(170f, 0.4f))
+            val a = AutomixAxisSelector.select(ctx, none, seed).axes
+            total++
+            if (a.filter == FilterMode.RESONANT_LOWPASS_OUT || a.filter == FilterMode.DISTANCE_OUT ||
+                a.effect == EffectMode.ECHO_FREE_OUT_END || a.effect == EffectMode.REVERB_OUT_END
+            ) {
+                hits++
+            }
+        }
+        assertTrue(hits * 100 / total >= 30, "fallbacks $hits of $total")
     }
 
     @Test

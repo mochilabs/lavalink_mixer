@@ -42,7 +42,14 @@ enum class FilterMode(val wireName: String) {
     HIGHPASS_HALF_OUT("highpassHalfOut"),
     HIGHPASS_IN_HIGHPASS_OUT("highpassInHighpassOut"),
     HIGHPASS_IN_LOWPASS_OUT("highpassInLowpassOut"),
-    NOISE_OUT_END("noiseOutEnd");
+    NOISE_OUT_END("noiseOutEnd"),
+    /** Low-pass sweep on the outgoing track with a resonant peak, so the closing filter is clearly heard. */
+    RESONANT_LOWPASS_OUT("resonantLowpassOut"),
+    /** The outgoing track recedes: a low-pass sweep plus a short, quiet reverb. Borrows the effect slot like the riser. */
+    DISTANCE_OUT("distanceOut");
+
+    /** The mode brings its own effect (noise, reverb) through the recipe's effect slot, so the effect axis must be `none`. */
+    val borrowsEffectSlot: Boolean get() = this == NOISE_OUT_END || this == DISTANCE_OUT
 
     /** The incoming track starts high-passed, so its bass only arrives late in the window. */
     val highpassesIncoming: Boolean
@@ -81,7 +88,9 @@ enum class EffectMode(
     DELAY_HALF_CUT_END("delayHalfCutEnd", EffectFamily.DELAY, isCutEnd = true, beatFraction = 0.5),
     DELAY_THREE_QUARTER_CUT_END("delayThreeQuarterCutEnd", EffectFamily.DELAY, isCutEnd = true, beatFraction = 0.75),
     /** The outgoing track slows and stops from the shared cut point to the end of the window; needs no tempo. */
-    TAPE_STOP("tapeStop", EffectFamily.TAPE, isCutEnd = true);
+    TAPE_STOP("tapeStop", EffectFamily.TAPE, isCutEnd = true),
+    /** A fixed-time echo (about 360 ms, no tempo needed) that rises over the last second or so and rings on. */
+    ECHO_FREE_OUT_END("echoFreeOutEnd", EffectFamily.ECHO, isOutEnd = true);
 
     /** The incoming track enters only near the end of the effect, so the effect is heard on its own first. */
     val entersLate: Boolean get() = this == TAPE_STOP || this == REVERB_OUT_END

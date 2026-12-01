@@ -225,7 +225,7 @@ internal object AutomixAxisSelector {
         if (c.rising && f == FilterMode.LOWPASS_IN_HIGHPASS_OUT) s += 0.3f
         if (c.falling && f == FilterMode.LOWPASS_OUT) s += 0.25f
         // Without any analysis there is still a safe sweep that needs no tempo, key, or energy.
-        if (c.noData && f == FilterMode.LOWPASS_OUT) s += 0.2f
+        if (c.noData && f == FilterMode.LOWPASS_OUT) s += 0.35f
         // The riser occupies the effect slot, so it competes with the effect bonuses as well as the sweeps.
         if (c.beatSure && f == FilterMode.NOISE_OUT_END) s += 0.2f
         if (!c.sync && c.beatSure && c.hardEnd && f == FilterMode.NOISE_OUT_END) s += 0.2f

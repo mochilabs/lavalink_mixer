@@ -145,14 +145,19 @@ class AutomixAxisSelectorTest {
     }
 
     @Test
-    fun `an 85 to 132 bpm pair gets a cut-end effect with a compatible volume mode`() {
-        val ctx = inputs(
-            fadeMs = 6000L, base = TransitionStrategy.ABSOLUTE_FALLBACK,
-            outGrid = grid(85f, 0.9f), inGrid = grid(132f, 0.9f),
-        )
-        val a = AutomixAxisSelector.select(ctx, none, seed = 1).axes
-        assertTrue(a.effect.isCutEnd, a.describe())
-        assertTrue(a.volume !in setOf(VolumeMode.OVERLAP, VolumeMode.FADE_IN_FADE_OUT, VolumeMode.CENTER_CUT), a.describe())
+    fun `an 85 to 132 bpm pair gets an effect, cut-end when the outgoing track ends hard`() {
+        fun pick(out: TransitionFeatures) = AutomixAxisSelector.select(
+            inputs(fadeMs = 6000L, base = TransitionStrategy.ABSOLUTE_FALLBACK, outGrid = grid(85f, 0.9f), inGrid = grid(132f, 0.9f), out = out),
+            none, seed = 1,
+        ).axes
+        // A soft ending may keep a tail ringing over the incoming track; any effect will do, with a volume mode it allows.
+        val soft = pick(feat(0.2f))
+        assertTrue(soft.effect != EffectMode.NONE || soft.filter == FilterMode.NOISE_OUT_END, soft.describe())
+        assertTrue(soft.volume !in setOf(VolumeMode.OVERLAP, VolumeMode.CENTER_CUT), soft.describe())
+        // An abrupt ending wants the dry signal gone before it, so the effect is a cut-end one (or the riser).
+        val hard = pick(feat(0.2f, endRms = 0.19f))
+        assertTrue(hard.effect.isCutEnd || hard.filter == FilterMode.NOISE_OUT_END, hard.describe())
+        assertTrue(hard.volume !in setOf(VolumeMode.OVERLAP, VolumeMode.FADE_IN_FADE_OUT, VolumeMode.CENTER_CUT), hard.describe())
     }
 
     @Test

@@ -49,6 +49,12 @@ internal object AutomixAxisSelector {
     private const val DOUBLE_REPEAT_PENALTY = 0.25f
     private const val DENSITY_PENALTY = 0.15f
 
+    /**
+     * Spread of the per-pair hash added to every score. Combinations within this much of the best take
+     * turns across track pairs, so one situation does not always produce the same transition.
+     */
+    private const val JITTER = 0.08f
+
     private val V = VolumeMode.entries
     private val E = EqMode.entries
     private val FI = FilterMode.entries
@@ -181,7 +187,7 @@ internal object AutomixAxisSelector {
         if (c.clash && e == EqMode.LONG_BASS_CUT) s += 0.2f
         if (c.falling && e == EqMode.BASS_FADE_OUT) s += 0.2f
         if (e == EqMode.CENTER_BASS_SWAP) s += 0.2f
-        if (c.sync && e == EqMode.THREE_BAND_FADE) s += 0.3f
+        if (c.sync && e == EqMode.THREE_BAND_FADE) s += 0.4f
         if (c.sync && e == EqMode.CENTER_BASS_SWAP) s += 0.2f
         if (c.rising && e == EqMode.START_BASS_SWAP) s += 0.2f
         if (c.falling && e == EqMode.END_BASS_SWAP) s += 0.2f
@@ -199,17 +205,20 @@ internal object AutomixAxisSelector {
         if (c.falling && f == FilterMode.LOWPASS_OUT) s += 0.25f
         // Without any analysis there is still a safe sweep that needs no tempo, key, or energy.
         if (c.noData && f == FilterMode.LOWPASS_OUT) s += 0.2f
-        if (!c.sync && c.beatSure && c.hardEnd && f == FilterMode.NOISE_OUT_END) s += 0.35f
+        // The riser occupies the effect slot, so it competes with the effect bonuses as well as the sweeps.
+        if (c.beatSure && f == FilterMode.NOISE_OUT_END) s += 0.2f
+        if (!c.sync && c.beatSure && c.hardEnd && f == FilterMode.NOISE_OUT_END) s += 0.2f
         if (c.rising && f == FilterMode.HIGHPASS_IN) s += 0.25f
         if (c.falling && f == FilterMode.HIGHPASS_OUT) s += 0.25f
         if (c.falling && f == FilterMode.HIGHPASS_HALF_OUT) s += 0.2f
         if (!c.sync && !c.beatSure && !c.noData && f == FilterMode.HIGHPASS_HALF_OUT) s += 0.2f
         // Two sweeps that pass each other read as one gesture on a long, synced window.
-        if (c.sync && c.fadeMs >= 6000 && f == FilterMode.HIGHPASS_IN_HIGHPASS_OUT) s += 0.2f
+        if (c.sync && c.fadeMs >= 5000 && f == FilterMode.HIGHPASS_IN_HIGHPASS_OUT) s += 0.25f
+        if (!c.sync && c.beatSure && c.fadeMs >= 5000 && f == FilterMode.HIGHPASS_IN_HIGHPASS_OUT) s += 0.1f
         // Low-passed outgoing plus high-passed incoming keep the tracks in different bands, which hides a key clash.
         if (c.clash && f == FilterMode.HIGHPASS_IN_LOWPASS_OUT) s += 0.25f
         // Long windows leave room for both sweeps to read as one gesture.
-        if (c.fadeMs >= 6000 && !c.noData && f == FilterMode.LOWPASS_IN_LOWPASS_OUT) s += 0.15f
+        if (c.fadeMs >= 5000 && !c.noData && f == FilterMode.LOWPASS_IN_LOWPASS_OUT) s += 0.2f
         return s
     }
 
@@ -219,7 +228,10 @@ internal object AutomixAxisSelector {
         if (c.sync && x == EffectMode.NONE) s += 0.2f
         if (!c.sync && c.beatSure && (x == EffectMode.REVERB_CUT_END || x.isTempoDelay)) s += 0.3f
         if (!c.sync && !c.beatSure && !c.noData && x == EffectMode.REVERB_OUT_END) s += 0.3f
-        if (c.falling && x == EffectMode.REVERB_OUT_CENTER) s += 0.2f
+        // A cut-end effect also unlocks the cut volume and EQ none (+0.5 together); an outgoing track that
+        // fades on its own suits a tail that keeps ringing instead.
+        if (!c.sync && c.beatSure && !c.hardEnd && x.isTempoDelay && x.isOutEnd) s += 0.1f
+        if (c.falling && x == EffectMode.REVERB_OUT_CENTER) s += 0.3f
         if (c.clash && (x == EffectMode.REVERB_OUT_CENTER || x == EffectMode.REVERB_CUT_END || x == EffectMode.REVERB_OUT_END)) s += 0.15f
         if (c.hardEnd && x.isCutEnd) s += 0.2f
         if (c.noData && x == EffectMode.REVERB_OUT_END) s += 0.2f
@@ -227,7 +239,13 @@ internal object AutomixAxisSelector {
     }
 
     private fun rawScore(a: ResolvedAxes, c: SelectorInputs): Float {
-        var s = vScore(a.volume, c) + eScore(a.eq, a.volume, c) + fScore(a.filter, c) + xScore(a.effect, c)
+        var eq = eScore(a.eq, a.volume, c)
+        // A high-pass sweep hands the bass over by itself, and the ban list then forces a weaker EQ mode.
+        // Score the bass handling as the reference swap would, so the sweep is not punished for that.
+        if (a.filter.highpassesIncoming || a.filter.highpassesOutgoing) {
+            eq = maxOf(eq, eScore(EqMode.CENTER_BASS_SWAP, VolumeMode.SMOOTH_CROSSFADE, c))
+        }
+        var s = vScore(a.volume, c) + eq + fScore(a.filter, c) + xScore(a.effect, c)
         // Using a filter sweep and an effect together is a rare treat, not the default.
         if (a.filter != FilterMode.NONE && a.effect != EffectMode.NONE) s -= DENSITY_PENALTY
         return s
@@ -249,7 +267,7 @@ internal object AutomixAxisSelector {
             h = (h xor o) * -1640531535 // 0x9E3779B1
             h = h xor (h ushr 15)
         }
-        return ((h ushr 1) % 997) / 997f * 1e-4f
+        return ((h ushr 1) % 997) / 997f * JITTER
     }
 
     /**

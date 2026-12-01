@@ -240,3 +240,16 @@
 - 꼬리 없음. 해제·조기 종료 때는 30ms 페이드로만 끝난다(스텝 방지).
 - 선택기: `beatSure`, F ≥ 3.5초. 비동기이고 `hardEnd`일 때 +0.35. 효과 축과 `centerCut`은 금지. outgoing HPF 계열이라 EQ는 `startBassSwap`, `quickBassCut`, `longBassCut`, `bassFadeOut`, `none`만.
 - 노이즈 구간은 의도적으로 광대역이라 `MixerFilterAutomixTest`의 샘플 간 점프 검사는 노이즈가 시작하기 전(창 절반)까지만 본다.
+
+### 희귀 모드 점수 조정 (2026-12-01)
+
+무작위 입력 4000쌍 측정. 게이트는 충분히 열려 있었고(`highpassInHighpassOut` 68%, `noiseOutEnd` 48%, 에코 `*OutEnd` 28%가 선택 가능), 점수에서 졌다.
+
+- **HPF 계열의 EQ 손실 보정.** HPF는 베이스 전환을 스스로 하고, 금지 목록 때문에 EQ가 `none`/`bassFadeOut` 같은 약한 모드로 밀려 `centerBassSwap` 점수(최대 0.4)를 잃었다. HPF가 걸린 조합은 EQ 점수를 `centerBassSwap` 기준값과 비교해 큰 쪽으로 계산한다.
+- **에코 `*OutEnd`.** 컷 엔드 효과는 `fadeInCutOut` + EQ `none`(합 +0.5)을 열어 주는데 아웃엔드는 그렇지 못했다. 비동기·`beatSure`·`hardEnd` 아님일 때 +0.1.
+- **`noiseOutEnd`.** `beatSure`면 +0.2, 비동기이고 `hardEnd`면 +0.2 추가(기존 `hardEnd`만 +0.35).
+- **`highpassInHighpassOut`.** 동기·F ≥ 5초 +0.25(기존 6초 +0.2), 비동기·`beatSure`·F ≥ 5초 +0.1.
+- **기타.** `reverbOutCenter` falling +0.3(기존 0.2, 0%였음), `threeBandFade` 동기 +0.4(기존 0.3), `lowpassInLowpassOut` F ≥ 5초 +0.2(기존 6초 +0.15).
+- **jitter 폭 0.0001 → 0.08.** 선택이 상황별 argmax라 점수 0.05 차이로 모드가 0%↔20%로 뒤집혔다. 0.08 안의 조합은 트랙 쌍마다 번갈아 뽑힌다(쌍마다 결정적).
+
+결과(선택 빈도): `highpassInHighpassOut` 0.03% → 4.7%, `noiseOutEnd` 0.05% → 4.6%, 에코 `*OutEnd` 각 0.1~0.2% → 2.2~2.6%, `reverbOutCenter` 0% → 8.3%. 필터나 효과 사용 88% → 94%. 모든 필터 모드가 1% 이상이다. 아직 낮은 것: `threeBandFade` 0.4%(동기·키 일치·긴 창에서만 가능), `overlapCutOutBarBefore` 0.25%(가능 6%).

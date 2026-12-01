@@ -418,8 +418,8 @@ components:
       properties:
         volume: { type: string, enum: [smoothCrossfade, overlap, fadeInFadeOut, cutInFadeOut, fadeInCutOut, centerCut, linearCrossfade, fadeInFastOut, fadeInCutOutBarBefore, overlapCutOutBarBefore] }
         eq: { type: string, enum: [centerBassSwap, endBassSwap, startBassSwap, threeBandFade, quickBassCut, none, longBassCut, bassFadeOut] }
-        filter: { type: string, enum: [none, lowpassOut, lowpassIn, lowpassInLowpassOut, lowpassInHighpassOut, highpassIn, highpassOut, highpassHalfOut, highpassInHighpassOut, highpassInLowpassOut, noiseOutEnd] }
-        effect: { type: string, enum: [none, reverbOutCenter, reverbCutEnd, reverbOutEnd, echoHalfCutEnd, echoHalfOutEnd, echoThreeQuarterCutEnd, echoThreeQuarterOutEnd, echoOneCutEnd, echoOneOutEnd, delayHalfCutEnd, delayThreeQuarterCutEnd] }
+        filter: { type: string, enum: [none, lowpassOut, lowpassIn, lowpassInLowpassOut, lowpassInHighpassOut, highpassIn, highpassOut, highpassHalfOut, highpassInHighpassOut, highpassInLowpassOut, noiseOutEnd, resonantLowpassOut, distanceOut] }
+        effect: { type: string, enum: [none, reverbOutCenter, reverbCutEnd, reverbOutEnd, echoHalfCutEnd, echoHalfOutEnd, echoThreeQuarterCutEnd, echoThreeQuarterOutEnd, echoOneCutEnd, echoOneOutEnd, delayHalfCutEnd, delayThreeQuarterCutEnd, tapeStop, echoFreeOutEnd] }
     CurrentTransition:
       allOf:
         - $ref: '#/components/schemas/CurrentTransitionAxes'

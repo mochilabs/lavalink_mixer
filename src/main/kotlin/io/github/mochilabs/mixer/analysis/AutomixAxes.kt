@@ -42,7 +42,14 @@ enum class FilterMode(val wireName: String) {
     HIGHPASS_HALF_OUT("highpassHalfOut"),
     HIGHPASS_IN_HIGHPASS_OUT("highpassInHighpassOut"),
     HIGHPASS_IN_LOWPASS_OUT("highpassInLowpassOut"),
-    NOISE_OUT_END("noiseOutEnd");
+    NOISE_OUT_END("noiseOutEnd"),
+    /** Low-pass sweep on the outgoing track with a resonant peak, so the closing filter is clearly heard. */
+    RESONANT_LOWPASS_OUT("resonantLowpassOut"),
+    /** The outgoing track recedes: a low-pass sweep plus a short, quiet reverb. Borrows the effect slot like the riser. */
+    DISTANCE_OUT("distanceOut");
+
+    /** The mode brings its own effect (noise, reverb) through the recipe's effect slot, so the effect axis must be `none`. */
+    val borrowsEffectSlot: Boolean get() = this == NOISE_OUT_END || this == DISTANCE_OUT
 
     /** The incoming track starts high-passed, so its bass only arrives late in the window. */
     val highpassesIncoming: Boolean
@@ -54,7 +61,7 @@ enum class FilterMode(val wireName: String) {
 }
 
 /** The kind of processor an effect mode runs; the selector avoids two of the same kind in a row. */
-enum class EffectFamily { REVERB, ECHO, DELAY }
+enum class EffectFamily { REVERB, ECHO, DELAY, TAPE }
 
 /**
  * [isCutEnd]: the dry signal is cut near the end and only the wet tail remains.
@@ -79,7 +86,14 @@ enum class EffectMode(
     ECHO_ONE_CUT_END("echoOneCutEnd", EffectFamily.ECHO, isCutEnd = true, beatFraction = 1.0),
     ECHO_ONE_OUT_END("echoOneOutEnd", EffectFamily.ECHO, isOutEnd = true, beatFraction = 1.0),
     DELAY_HALF_CUT_END("delayHalfCutEnd", EffectFamily.DELAY, isCutEnd = true, beatFraction = 0.5),
-    DELAY_THREE_QUARTER_CUT_END("delayThreeQuarterCutEnd", EffectFamily.DELAY, isCutEnd = true, beatFraction = 0.75);
+    DELAY_THREE_QUARTER_CUT_END("delayThreeQuarterCutEnd", EffectFamily.DELAY, isCutEnd = true, beatFraction = 0.75),
+    /** The outgoing track slows and stops from the shared cut point to the end of the window; needs no tempo. */
+    TAPE_STOP("tapeStop", EffectFamily.TAPE, isCutEnd = true),
+    /** A fixed-time echo (about 360 ms, no tempo needed) that rises over the last second or so and rings on. */
+    ECHO_FREE_OUT_END("echoFreeOutEnd", EffectFamily.ECHO, isOutEnd = true);
+
+    /** The incoming track enters only near the end of the effect, so the effect is heard on its own first. */
+    val entersLate: Boolean get() = this == TAPE_STOP || this == REVERB_OUT_END
 
     /** Tempo-derived delay line (echo or delay), as opposed to the reverb. */
     val isTempoDelay: Boolean get() = beatFraction > 0.0
@@ -98,7 +112,7 @@ data class ResolvedAxes(
 
 enum class EqBand { LOW, MID, HIGH }
 
-enum class EffectType { REVERB, ECHO, NOISE }
+enum class EffectType { REVERB, ECHO, NOISE, TAPE_STOP }
 
 /**
  * Immutable effect settings carried by a recipe. The audio thread configures
@@ -107,6 +121,7 @@ enum class EffectType { REVERB, ECHO, NOISE }
  */
 data class EffectParams(
     val type: EffectType,
+    /** Delay length for echo; the stop length for the tape stop; unused otherwise. */
     val delaySamples: Int,
     val feedback: Float,
     val rt60Sec: Float,

@@ -253,12 +253,87 @@ class TransitionEffectsDspTest {
         assertTrue(n.tailDone)
     }
 
+    private fun tapeParams(stop: Int = 48_000) = EffectParams(EffectType.TAPE_STOP, stop, 0f, 0f, TapeStop.FADE_SAMPLES)
+
+    /** A 440 Hz tone, fed to a tape stop with send 0 for [before] chunks and then 1, for [total] chunks; left channel out. */
+    private fun tapeRun(stop: Int, before: Int, total: Int, t: TapeStop = TapeStop().apply { configure(tapeParams(stop)) }): FloatArray {
+        val out = FloatArray(total * chunk)
+        val oL = FloatArray(chunk); val oR = FloatArray(chunk)
+        var n = 0
+        for (k in 0 until total) {
+            val x = FloatArray(chunk) { sin(2.0 * Math.PI * 440.0 * (n + it) / 48_000.0).toFloat() * 0.5f }
+            n += chunk
+            oL.fill(0f); oR.fill(0f)
+            val send = if (k >= before) 1f else 0f
+            t.processAdd(x, x, send, send, chunk, oL, oR)
+            oL.copyInto(out, k * chunk)
+        }
+        return out
+    }
+
+    private fun crossingsPerSample(x: FloatArray, from: Int, to: Int) =
+        (from + 1 until to).count { (x[it - 1] < 0f) != (x[it] < 0f) }.toDouble() / (to - from)
+
+    @Test
+    fun `the tape stop is silent before the send, then slows down in pitch and ends in silence`() {
+        val stop = 48_000
+        val before = 10
+        val out = tapeRun(stop, before, 10 + 60)
+        assertTrue(out.all { it.isFinite() && abs(it) <= 0.51f })
+        assertTrue((0 until before * chunk).all { out[it] == 0f }, "nothing is played before the send")
+        // Pitch: the tone crosses zero less often as the tape slows. 440 Hz is about 0.0183 crossings per sample.
+        val start = before * chunk
+        val early = crossingsPerSample(out, start + 200, start + 6_000)
+        val mid = crossingsPerSample(out, start + 24_000, start + 30_000)
+        val late = crossingsPerSample(out, start + 40_000, start + 44_000)
+        assertTrue(early > 0.015 && early < 0.022, "early rate $early")
+        assertTrue(mid < early * 0.75, "mid $mid vs early $early")
+        assertTrue(late < mid * 0.6, "late $late vs mid $mid")
+        // It ends at the stop length: silent afterwards, with no held sample.
+        assertTrue((start + stop until out.size).all { out[it] == 0f }, "silent after the stop")
+        val lastQuarter = out.copyOfRange(start + stop - 2_000, start + stop)
+        assertTrue(lastQuarter.all { abs(it) < 0.1f }, "level falls to zero with the rate")
+    }
+
+    @Test
+    fun `the tape stop plays the signal from the moment of the send, not from older audio`() {
+        // The tone changes frequency just before the stop; the stop must start from the new tone.
+        val t = TapeStop().apply { configure(tapeParams(48_000)) }
+        val oL = FloatArray(chunk); val oR = FloatArray(chunk)
+        val old = FloatArray(chunk) { sin(2.0 * Math.PI * 100.0 * it / 48_000.0).toFloat() * 0.5f }
+        repeat(30) { t.processAdd(old, old, 0f, 0f, chunk, oL, oR) }
+        val fresh = FloatArray(chunk) { sin(2.0 * Math.PI * 2_000.0 * it / 48_000.0).toFloat() * 0.5f }
+        oL.fill(0f); oR.fill(0f)
+        t.processAdd(fresh, fresh, 1f, 1f, chunk, oL, oR)
+        val rate = crossingsPerSample(oL, 100, chunk)
+        assertTrue(rate > 0.05, "the stop starts on the live 2 kHz tone, not the older 100 Hz one: $rate")
+    }
+
+    @Test
+    fun `a tape stop released early fades out within 30 ms and is then done`() {
+        val t = TapeStop().apply { configure(tapeParams(48_000)) }
+        tapeRun(48_000, 0, 5, t)
+        t.beginTail()
+        val oL = FloatArray(chunk); val oR = FloatArray(chunk)
+        assertTrue(t.tailAdd(chunk, 1f, 1f, oL, oR) > 0f)
+        oL.fill(0f); oR.fill(0f)
+        t.tailAdd(chunk, 1f, 1f, oL, oR)
+        oL.fill(0f); oR.fill(0f)
+        assertEquals(0f, t.tailAdd(chunk, 1f, 1f, oL, oR), "silent after 30 ms")
+        assertTrue(t.tailDone)
+        t.reset()
+        oL.fill(0f); oR.fill(0f)
+        t.processAdd(FloatArray(chunk), FloatArray(chunk), 1f, 1f, chunk, oL, oR)
+        assertTrue(oL.all { it == 0f }, "a reset forgets the audio it had heard")
+    }
+
     @Test
     fun `processing does not allocate`() {
         val bean = java.lang.management.ManagementFactory.getThreadMXBean() as com.sun.management.ThreadMXBean
         val x = FloatArray(chunk) { sin(it * 0.05f) * 0.5f }
         val oL = FloatArray(chunk); val oR = FloatArray(chunk)
-        for (p in listOf<TransitionEffectProcessor>(StereoReverb(), TempoSyncedEcho().apply { configure(echoParams()) }, NoiseSweep())) {
+        for (p in listOf<TransitionEffectProcessor>(StereoReverb(), TempoSyncedEcho().apply { configure(echoParams()) }, NoiseSweep(),
+                TapeStop().apply { configure(tapeParams()) })) {
             repeat(1500) { p.processAdd(x, x, 0.5f, 0.6f, chunk, oL, oR); p.tailAdd(chunk, 1f, 0.9f, oL, oR) }
             val id = Thread.currentThread().id
             val before = bean.getThreadAllocatedBytes(id)

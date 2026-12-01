@@ -1,7 +1,7 @@
 package io.github.mochilabs.mixer
 
 /**
- * A send effect for automix transitions (reverb or tempo-synced echo).
+ * A send effect for automix transitions (reverb, tempo-synced echo, noise riser, or tape stop).
  *
  * Every method runs on the audio thread and must not allocate, lock, or box:
  * all buffers belong to the implementation and are created in its constructor,

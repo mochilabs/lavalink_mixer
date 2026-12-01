@@ -37,19 +37,38 @@ internal object AutomixRecipeBuilder {
     private const val HIGHPASS_OUT_HZ = 4_500f
     private const val HIGHPASS_HALF_HZ = 1_000f
     private const val MIN_HZ = 20f
-    private const val REVERB_RT60_SEC = 2.0f
-    private const val REVERB_TAIL_SEC = 2.5
+    private const val REVERB_RT60_SEC = 1.0f
+    private const val REVERB_TAIL_SEC = 1.2
     private const val ECHO_FEEDBACK = 0.45f
     private const val ECHO_TAIL_CAP_SEC = 4.0
     private const val ECHO_REPEATS = 8.7
     private const val DELAY_FEEDBACK = 0.3f
     private const val DELAY_REPEATS = 5.8
     private const val OUT_END_SEND = 0.75f
+    private const val REVERB_OUT_END_START = 0.1
+    private const val REVERB_OUT_END_PEAK = 0.45f
     private const val NOISE_PEAK = 0.7f
     private const val NOISE_BARS = 2
     private const val NOISE_MIN_START = 0.4
     private const val NOISE_FALLBACK_LENGTH = 0.6
     private const val NOISE_CUT_SAMPLES = 480
+    private const val TAPE_STOP_SAMPLES = 48_000
+    private const val RESONANT_Q = 3.0f
+    private const val DISTANCE_FLOOR_HZ = 1_500f
+    private const val DISTANCE_RT60_SEC = 0.6f
+    private const val DISTANCE_TAIL_SEC = 0.8
+    private const val DISTANCE_START = 0.1
+    private const val DISTANCE_SEND = 0.35f
+    private const val ECHO_FREE_DELAY = 17_280 // 360 ms
+    private const val ECHO_FREE_FEEDBACK = 0.4f
+    private const val ECHO_FREE_REPEATS = 4.0
+    private const val ECHO_FREE_LEAD_SAMPLES = 57_600
+    private const val TAPE_STOP_MAX_FRACTION = 0.4
+    private const val TAPE_STOP_MAX_SAMPLES = 72_000L
+    /** The incoming track drops in this far through the stop (the tape is then at a quarter of its speed). */
+    private const val TAPE_STOP_ENTRY = 0.75
+    private const val REVERB_OUT_END_ENTRY = 0.8
+    private const val REVERB_ENTRY_RAMP = 2_400
     private const val ECHO_MIN_DELAY = 4_800
     private const val ECHO_MAX_DELAY = 31_200
     private const val ECHO_FALLBACK_BEAT = 24_000.0
@@ -69,8 +88,12 @@ internal object AutomixRecipeBuilder {
     fun swapRampSamples(fadeSamples: Long): Int =
         (fadeSamples * SWAP_RAMP_FRACTION).roundToInt().coerceIn(SWAP_MIN_RAMP, SWAP_MAX_RAMP)
 
+    /** Stop length of the tape stop: one second, or 40% of a short window. */
+    private fun tapeStopSamples(f: Long): Long = min(TAPE_STOP_SAMPLES.toLong(), (f * TAPE_STOP_MAX_FRACTION).roundToLong()).coerceAtLeast(1L)
+
     private fun effectCutSample(fadeSamples: Long, effect: EffectMode): Long? = when (effect) {
         EffectMode.REVERB_CUT_END -> (fadeSamples * CUT_END_REVERB).roundToLong()
+        EffectMode.TAPE_STOP -> fadeSamples - tapeStopSamples(fadeSamples)
         else -> if (effect.isTempoDelay && effect.isCutEnd) (fadeSamples * CUT_END_ECHO).roundToLong() else null
     }
 
@@ -121,13 +144,35 @@ internal object AutomixRecipeBuilder {
         addVolume(list, f, axes, w, dryCut, swapRamp)
         addEq(list, f, axes.eq, w, swapRamp)
         addFilter(list, f, axes.filter)
-        val effect = addEffect(list, f, axes.effect, beatPeriodSamples, dryCut) ?: addNoise(list, f, axes.filter, beatPeriodSamples)
+        val effect = addEffect(list, f, axes.effect, beatPeriodSamples, dryCut)
+            ?: addNoise(list, f, axes.filter, beatPeriodSamples)
+            ?: addDistance(list, f, axes.filter)
+        addLateEntry(list, f, axes.effect, dryCut)
         return base.copy(
             automations = list,
             fadeSamples = f,
             axes = axes,
             effect = effect,
         )
+    }
+
+    /**
+     * The effects that end the outgoing track (the tape stop, the reverb that grows to the end of the window) leave
+     * the incoming track out until the effect is nearly over, so the effect is heard on its own and the new track
+     * then drops in. The incoming track keeps playing silently until then (as with any cut-in), and it takes the
+     * level its volume mode has reached by that point. Where several cut-ins exist the latest one wins.
+     */
+    private fun addLateEntry(out: MutableList<ParamAutomation>, f: Long, effect: EffectMode, dryCut: Long?) {
+        val (at, ramp) = when (effect) {
+            EffectMode.TAPE_STOP -> {
+                val start = (dryCut ?: (f - tapeStopSamples(f))).coerceIn(0L, f - 1)
+                val length = min(f - start, TAPE_STOP_MAX_SAMPLES)
+                (start + (length * TAPE_STOP_ENTRY).roundToLong()) to CUT_RAMP_SAMPLES
+            }
+            EffectMode.REVERB_OUT_END -> (f * REVERB_OUT_END_ENTRY).roundToLong() to REVERB_ENTRY_RAMP
+            else -> return
+        }
+        out += ParamAutomation.CutIn(TrackTarget.INCOMING, at.coerceIn(0L, f - 1), ramp.coerceAtMost((f - at).toInt().coerceAtLeast(1)))
     }
 
     private fun swapPoint(f: Long, axes: ResolvedAxes, hint: Long?, beat: Double?, dryCut: Long?, swapRamp: Int): Long {
@@ -250,11 +295,12 @@ internal object AutomixRecipeBuilder {
 
     private fun sweep(
         out: MutableList<ParamAutomation>, target: TrackTarget, type: FilterType, f: Long, from: Float, to: Float,
+        q: Float = PcmBiquadFilter.BUTTERWORTH_Q.toFloat(),
     ) {
         out += ParamAutomation.FilterCutoff(
             target, type, 0L, f,
             from.coerceIn(MIN_HZ, BYPASS_HZ), to.coerceIn(MIN_HZ, BYPASS_HZ),
-            logarithmic = true, holdEnd = true,
+            logarithmic = true, q = q, holdEnd = true,
         )
     }
 
@@ -281,6 +327,8 @@ internal object AutomixRecipeBuilder {
                 sweep(out, ib, FilterType.HIGH_PASS, f, HIGHPASS_OUT_HZ, MIN_HZ)
             }
             FilterMode.NOISE_OUT_END -> sweep(out, ob, FilterType.HIGH_PASS, f, MIN_HZ, HIGHPASS_HALF_HZ)
+            FilterMode.RESONANT_LOWPASS_OUT -> sweep(out, ob, FilterType.LOW_PASS, f, BYPASS_HZ, LOWPASS_FLOOR_HZ, RESONANT_Q)
+            FilterMode.DISTANCE_OUT -> sweep(out, ob, FilterType.LOW_PASS, f, BYPASS_HZ, DISTANCE_FLOOR_HZ)
             FilterMode.HIGHPASS_IN_LOWPASS_OUT -> {
                 sweep(out, ob, FilterType.LOW_PASS, f, BYPASS_HZ, LOWPASS_FLOOR_HZ)
                 sweep(out, ib, FilterType.HIGH_PASS, f, HIGHPASS_OUT_HZ, MIN_HZ)
@@ -288,8 +336,11 @@ internal object AutomixRecipeBuilder {
         }
     }
 
-    private fun send(out: MutableList<ParamAutomation>, f: Long, a: Double, z: Double, from: Float, to: Float) {
-        out += ParamAutomation.EffectSend((f * a).roundToLong(), (f * z).roundToLong(), from, to, RampCurve.LINEAR)
+    private fun send(
+        out: MutableList<ParamAutomation>, f: Long, a: Double, z: Double, from: Float, to: Float,
+        curve: RampCurve = RampCurve.LINEAR,
+    ) {
+        out += ParamAutomation.EffectSend((f * a).roundToLong(), (f * z).roundToLong(), from, to, curve)
     }
 
     /** Where a cut-end effect's send peaks: its own point, or earlier when the volume mode cuts first. */
@@ -314,11 +365,27 @@ internal object AutomixRecipeBuilder {
                 EffectParams(EffectType.REVERB, 0, 0f, REVERB_RT60_SEC, reverbTail)
             }
             EffectMode.REVERB_OUT_END -> {
-                send(out, f, 0.3, 1.0, 0f, 0.75f)
+                // The send is taken before the fader and the reverb gain is high, so a late linear ramp to 0.75 was
+                // heard only after the outgoing track had faded, as a loud wash over the incoming one. Start early and
+                // front-load the rise so the reverb builds while the outgoing track is still audible, and peak lower.
+                send(out, f, REVERB_OUT_END_START, 1.0, 0f, REVERB_OUT_END_PEAK, RampCurve.EQUAL_POWER)
                 EffectParams(EffectType.REVERB, 0, 0f, REVERB_RT60_SEC, reverbTail)
             }
+            EffectMode.TAPE_STOP -> tapeStop(out, f, dryCut)
+            EffectMode.ECHO_FREE_OUT_END -> freeEcho(out, f)
             else -> tempoDelay(out, f, effect, beat, dryCut)
         }
+    }
+
+    /**
+     * The stop starts where the outgoing dry signal is cut: the send crosses from 0 to 1 inside the cut ramp, so the
+     * dry fade-out and the stop's fade-in meet, and the stop then runs to the end of the window (at most 1.5 s).
+     */
+    private fun tapeStop(out: MutableList<ParamAutomation>, f: Long, dryCut: Long?): EffectParams {
+        val start = (dryCut ?: (f - tapeStopSamples(f))).coerceIn(0L, f - 1)
+        val length = min(f - start, TAPE_STOP_MAX_SAMPLES).coerceAtLeast(1L)
+        out += ParamAutomation.EffectSend(start, min(start + CUT_RAMP_SAMPLES, f), 0f, 1f, RampCurve.LINEAR)
+        return EffectParams(EffectType.TAPE_STOP, length.toInt(), 0f, 0f, TapeStop.FADE_SAMPLES)
     }
 
     /**
@@ -337,6 +404,24 @@ internal object AutomixRecipeBuilder {
         out += ParamAutomation.EffectSend(start, peak, 0f, NOISE_PEAK, RampCurve.LINEAR)
         out += ParamAutomation.EffectSend(peak, f, NOISE_PEAK, 0f, RampCurve.LINEAR)
         return EffectParams(EffectType.NOISE, 0, 0f, 0f, NoiseSweep.FADE_SAMPLES)
+    }
+
+    /** A fixed 360 ms echo that rises over the last 1.2 s; it needs no beat grid and rings on after the window. */
+    private fun freeEcho(out: MutableList<ParamAutomation>, f: Long): EffectParams {
+        val start = (1.0 - ECHO_FREE_LEAD_SAMPLES.toDouble() / f.toDouble()).coerceIn(0.3, 0.9)
+        send(out, f, start, 1.0, 0f, OUT_END_SEND)
+        val tail = min(ECHO_FREE_REPEATS * ECHO_FREE_DELAY, ECHO_TAIL_CAP_SEC * SAMPLE_RATE).toInt()
+        return EffectParams(EffectType.ECHO, ECHO_FREE_DELAY, ECHO_FREE_FEEDBACK, 0f, tail)
+    }
+
+    /**
+     * The reverb half of `distanceOut`: a short, quiet reverb on the low-passed outgoing track, so it sounds like
+     * moving away rather than like a hall. It borrows the recipe's effect slot, which the selector keeps free here.
+     */
+    private fun addDistance(out: MutableList<ParamAutomation>, f: Long, filter: FilterMode): EffectParams? {
+        if (filter != FilterMode.DISTANCE_OUT) return null
+        send(out, f, DISTANCE_START, 1.0, 0f, DISTANCE_SEND)
+        return EffectParams(EffectType.REVERB, 0, 0f, DISTANCE_RT60_SEC, (DISTANCE_TAIL_SEC * SAMPLE_RATE).toInt())
     }
 
     /** Echo (feedback 0.45, filtered loop) or delay (feedback 0.3, open loop) at a fraction of the beat. */

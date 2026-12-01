@@ -135,7 +135,7 @@ class StereoReverb : TransitionEffectProcessor {
         private val ALLPASS_TUNING = intArrayOf(605, 480, 371, 245)
         private const val STEREO_SPREAD = 25
         private const val INPUT_GAIN = 0.015f
-        private const val WET = 3.0f
+        private const val WET = 2.0f
         private const val DAMPING = 0.35f
         private const val ALLPASS_GAIN = 0.5f
         private const val DEFAULT_RT60 = 2.0f

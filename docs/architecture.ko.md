@@ -136,7 +136,7 @@ flowchart LR
 
 `axes != null`인 레시피는 `MixerFilter`에서 오토믹스 분기를 타고, 축이 없는 레시피는 기존 경로를 그대로 탑니다(`SimpleModeGoldenTest`가 출력을 고정). 필터마다 하나씩 미리 할당된 `AutomixChainProcessor`가 청크마다 필터 스윕, EQ(200 Hz LR4 2밴드 또는 250 Hz / 2.5 kHz `Crossover3BandLR4`), 정규화 뒤·페이더 앞의 이펙트 센드, 페이더와 10 ms 드라이 컷·컷 인 게이트(샘플 단위), 마지막으로 웻 신호를 처리합니다. 청크를 1024샘플 구간으로 나눠 오디오 스레드에서 버퍼가 늘어나지 않습니다.
 
-`TransitionEffectBus`는 `IDLE`, `ACTIVE`, `DRAINING`, 30 ms `RELEASING` 상태를 거칩니다. 레시피에 이펙트가 있으면 시작하고, 레시피 샘플이 `fadeSamples`를 지나면(그 뒤 센드는 0) 꼬리를 흘려보내며, 꼬리 상한(리버브 2.5초, 에코 `min(8.7 × 지연, 4초)`, 둘 다 마지막 0.5초 선형 릴리스)에서 끝납니다. 제어 쪽은 OR로 합쳐지는 명령 비트(`requestRelease`, `setOwner`, `requestReset`)로만 통신하므로 명령이 몰려도 하나도 사라지지 않습니다. 핸드오프는 `setOwner(clone)`을 호출하며, 메인 트랙이 이전 곡이거나 그 클론인 동안 꼬리가 유지되고 다른 곡이 재생되거나 정지·시크·중단·파괴되면 릴리스됩니다.
+`TransitionEffectBus`는 `IDLE`, `ACTIVE`, `DRAINING`, 30 ms `RELEASING` 상태를 거칩니다. 레시피에 이펙트가 있으면 시작하고, 레시피 샘플이 `fadeSamples`를 지나면(그 뒤 센드는 0) 꼬리를 흘려보내며, 꼬리 상한(리버브 1.2초, 테이프 스톱 30 ms 페이드, 에코 `min(8.7 × 지연, 4초)`; 리버브와 에코는 마지막 0.5초 선형 릴리스)에서 끝납니다. 제어 쪽은 OR로 합쳐지는 명령 비트(`requestRelease`, `setOwner`, `requestReset`)로만 통신하므로 명령이 몰려도 하나도 사라지지 않습니다. 핸드오프는 `setOwner(clone)`을 호출하며, 메인 트랙이 이전 곡이거나 그 클론인 동안 꼬리가 유지되고 다른 곡이 재생되거나 정지·시크·중단·파괴되면 릴리스됩니다.
 
 ## Adaptive Automix 엔진
 

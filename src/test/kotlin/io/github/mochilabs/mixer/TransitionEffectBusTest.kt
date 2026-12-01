@@ -112,6 +112,35 @@ class TransitionEffectBusTest {
     }
 
     @Test
+    fun `a tape stop recipe is silent until the cut, plays the slowing outgoing track, and ends with the window`() {
+        val bus = TransitionEffectBus().apply { ensureAllocated() }
+        val main = track()
+        val base = TransitionRecipe(TransitionStrategy.ABSOLUTE_FALLBACK, fade + 24_000, BeatSyncConfig(false, 0f))
+        val r = AutomixRecipeBuilder.build(
+            base, fade, ResolvedAxes(VolumeMode.FADE_IN_CUT_OUT, EqMode.CENTER_BASS_SWAP, FilterMode.NONE, EffectMode.TAPE_STOP),
+            null, null,
+        )
+        assertEquals(EffectType.TAPE_STOP, r.effect?.type)
+        bus.onRecipe(r, main)
+        assertEquals(TransitionEffectBus.State.ACTIVE, bus.stateForTest)
+        val cut = fade - 48_000L
+        var at = 0L
+        var earlyPeak = 0f
+        var stopPeak = 0f
+        while (at < fade) {
+            bus.step(r, at, main)
+            if (at + chunk < cut) earlyPeak = maxOf(earlyPeak, bus.wetPeak())
+            if (at >= cut + 960 && at < cut + 20_000) stopPeak = maxOf(stopPeak, bus.wetPeak())
+            at += chunk
+        }
+        assertEquals(0f, earlyPeak)
+        assertTrue(stopPeak > 0.1f, "the stop is audible after the cut: $stopPeak")
+        assertEquals(TransitionEffectBus.State.DRAINING, bus.stateForTest)
+        repeat(4) { bus.step(null, 0L, main, null) }
+        assertTrue(bus.isIdle, "no ringing tail after the stop")
+    }
+
+    @Test
     fun `no effect or no allocation leaves the bus idle`() {
         val noEffect = TransitionEffectBus().apply { ensureAllocated() }
         noEffect.onRecipe(recipe(EffectMode.NONE), track())

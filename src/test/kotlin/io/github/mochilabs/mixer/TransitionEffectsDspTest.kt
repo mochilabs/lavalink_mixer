@@ -203,12 +203,62 @@ class TransitionEffectsDspTest {
         }
     }
 
+    private fun noiseParams() = EffectParams(EffectType.NOISE, 0, 0f, 0f, 1)
+
+    /** Left channel of [chunks] chunks of the riser at a constant send [level]. */
+    private fun riser(level: Float, chunks: Int, n: NoiseSweep = NoiseSweep().apply { configure(noiseParams()) }): FloatArray {
+        val x = FloatArray(chunk)
+        val out = FloatArray(chunks * chunk)
+        val oL = FloatArray(chunk); val oR = FloatArray(chunk)
+        for (k in 0 until chunks) {
+            oL.fill(0f); oR.fill(0f)
+            n.processAdd(x, x, level, level, chunk, oL, oR)
+            oL.copyInto(out, k * chunk)
+        }
+        return out
+    }
+
+    @Test
+    fun `the noise riser is silent at zero send, bounded, and brighter at a higher level`() {
+        assertTrue(riser(0f, 20).all { it == 0f })
+        val quiet = riser(0.1f, 60).copyOfRange(20 * chunk, 60 * chunk)
+        val loud = riser(0.7f, 60).copyOfRange(20 * chunk, 60 * chunk)
+        assertTrue(quiet.all { it.isFinite() && abs(it) < 1f } && loud.all { it.isFinite() && abs(it) < 1f })
+        fun crossings(x: FloatArray) = (1 until x.size).count { (x[it - 1] < 0f) != (x[it] < 0f) }.toDouble() / x.size
+        assertTrue(crossings(loud) > 3 * crossings(quiet), "loud ${crossings(loud)} vs quiet ${crossings(quiet)}")
+        // Level follows the send: a louder send is louder.
+        fun rms(x: FloatArray) = Math.sqrt(x.sumOf { it.toDouble() * it } / x.size)
+        assertTrue(rms(loud) > rms(quiet))
+    }
+
+    @Test
+    fun `the noise riser ignores its input, repeats after a reset, and fades out within 30 ms of a release`() {
+        val n = NoiseSweep().apply { configure(noiseParams()) }
+        val loudInput = FloatArray(chunk) { 0.9f }
+        val a = FloatArray(chunk); val b = FloatArray(chunk)
+        n.processAdd(loudInput, loudInput, 0.4f, 0.4f, chunk, a, a)
+        n.reset()
+        n.processAdd(FloatArray(chunk), FloatArray(chunk), 0.4f, 0.4f, chunk, b, b)
+        assertTrue(a.contentEquals(b), "same noise after a reset whatever the input")
+        // Release at full level: the 30 ms fade ends in silence and the tail is done at once.
+        riser(0.7f, 40, n)
+        n.beginTail()
+        val oL = FloatArray(chunk); val oR = FloatArray(chunk)
+        val first = n.tailAdd(chunk, 1f, 1f, oL, oR)
+        assertTrue(first > 0f)
+        oL.fill(0f); oR.fill(0f)
+        n.tailAdd(chunk, 1f, 1f, oL, oR)
+        oL.fill(0f); oR.fill(0f)
+        assertEquals(0f, n.tailAdd(chunk, 1f, 1f, oL, oR), "silent after 30 ms")
+        assertTrue(n.tailDone)
+    }
+
     @Test
     fun `processing does not allocate`() {
         val bean = java.lang.management.ManagementFactory.getThreadMXBean() as com.sun.management.ThreadMXBean
         val x = FloatArray(chunk) { sin(it * 0.05f) * 0.5f }
         val oL = FloatArray(chunk); val oR = FloatArray(chunk)
-        for (p in listOf<TransitionEffectProcessor>(StereoReverb(), TempoSyncedEcho().apply { configure(echoParams()) })) {
+        for (p in listOf<TransitionEffectProcessor>(StereoReverb(), TempoSyncedEcho().apply { configure(echoParams()) }, NoiseSweep())) {
             repeat(1500) { p.processAdd(x, x, 0.5f, 0.6f, chunk, oL, oR); p.tailAdd(chunk, 1f, 0.9f, oL, oR) }
             val id = Thread.currentThread().id
             val before = bean.getThreadAllocatedBytes(id)

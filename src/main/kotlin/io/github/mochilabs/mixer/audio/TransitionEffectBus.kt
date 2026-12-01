@@ -5,7 +5,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Per-guild home of the transition send effects. A recipe's effect (reverb or echo) must outlive the
+ * Per-guild home of the transition send effects. A recipe's effect (reverb, echo, or noise riser) must outlive the
  * [MixerFilter] that started it: Lavaplayer builds a new filter chain for the incoming track at the
  * handoff, and the wet tail keeps ringing over that track. So the effect state lives here, in the
  * [GuildMixer], and every chain that wins feeder election reads and feeds it.
@@ -30,6 +30,7 @@ class TransitionEffectBus {
 
     private var reverb: StereoReverb? = null
     private var echo: TempoSyncedEcho? = null
+    private var noise: NoiseSweep? = null
 
     // ---- audio-thread state ----
     private var lastSeq = 0L
@@ -53,12 +54,13 @@ class TransitionEffectBus {
 
     // ---- control side ----
 
-    /** Creates the effect processors (about 0.5 MB) off the audio thread. Safe to call repeatedly. */
+    /** Creates the effect processors (about 0.6 MB) off the audio thread. Safe to call repeatedly. */
     @Synchronized
     fun ensureAllocated() {
         if (allocated) return
         reverb = StereoReverb()
         echo = TempoSyncedEcho()
+        noise = NoiseSweep()
         allocated = true
     }
 
@@ -148,7 +150,11 @@ class TransitionEffectBus {
 
     private fun activate(recipe: TransitionRecipe, currentTrack: AudioTrack?) {
         val params = recipe.effect ?: return
-        val next: TransitionEffectProcessor = if (params.type == EffectType.REVERB) reverb!! else echo!!
+        val next: TransitionEffectProcessor = when (params.type) {
+            EffectType.REVERB -> reverb!!
+            EffectType.ECHO -> echo!!
+            EffectType.NOISE -> noise!!
+        }
         next.reset()
         next.configure(params)
         proc = next

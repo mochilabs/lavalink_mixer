@@ -83,6 +83,7 @@ internal object AutomixAxisSelector {
         FilterMode.LOWPASS_IN_LOWPASS_OUT, FilterMode.LOWPASS_IN_HIGHPASS_OUT -> c.fadeMs >= LONG_GATE_MS
         FilterMode.HIGHPASS_IN, FilterMode.HIGHPASS_OUT, FilterMode.HIGHPASS_HALF_OUT -> c.fadeMs >= MID_GATE_MS
         FilterMode.HIGHPASS_IN_HIGHPASS_OUT, FilterMode.HIGHPASS_IN_LOWPASS_OUT -> c.fadeMs >= LONG_GATE_MS
+        FilterMode.NOISE_OUT_END -> c.beatSure && c.fadeMs >= LONG_GATE_MS
     }
 
     private fun effectOk(x: EffectMode, c: SelectorInputs): Boolean = when (x) {
@@ -127,6 +128,8 @@ internal object AutomixAxisSelector {
         ) {
             return false
         }
+        // The riser is the effect slot's other occupant, and it would sound over the incoming track alone after a center cut.
+        if (a.filter == FilterMode.NOISE_OUT_END && (a.effect != EffectMode.NONE || a.volume == VolumeMode.CENTER_CUT)) return false
         // The outgoing track is cut at mid-window, so there is no dry left for an effect to follow.
         if (a.volume == VolumeMode.CENTER_CUT && a.effect != EffectMode.NONE) return false
         return true
@@ -186,6 +189,7 @@ internal object AutomixAxisSelector {
         if (c.rising && f == FilterMode.LOWPASS_IN_HIGHPASS_OUT) s += 0.3f
         if (c.falling && f == FilterMode.LOWPASS_OUT) s += 0.25f
         if (c.noData && f == FilterMode.NONE) s += 0.1f
+        if (!c.sync && c.beatSure && c.hardEnd && f == FilterMode.NOISE_OUT_END) s += 0.35f
         if (c.rising && f == FilterMode.HIGHPASS_IN) s += 0.25f
         if (c.falling && f == FilterMode.HIGHPASS_OUT) s += 0.25f
         if (c.falling && f == FilterMode.HIGHPASS_HALF_OUT) s += 0.2f

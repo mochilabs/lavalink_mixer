@@ -96,7 +96,7 @@ class MixerFilterAutomixTest {
     }
 
     @Test
-    fun `the new volume, eq, filter and effect modes render without steps or overs and never leave a hole`() {
+    fun `the new volume, eq, filter, effect and noise modes render without steps or overs and never leave a hole`() {
         val cases = listOf(
             axes(v = VolumeMode.CENTER_CUT, e = EqMode.START_BASS_SWAP),
             axes(v = VolumeMode.LINEAR_CROSSFADE, e = EqMode.NONE),
@@ -113,6 +113,7 @@ class MixerFilterAutomixTest {
             axes(x = EffectMode.ECHO_ONE_CUT_END),
             axes(x = EffectMode.DELAY_HALF_CUT_END),
             axes(x = EffectMode.ECHO_HALF_OUT_END),
+            axes(e = EqMode.START_BASS_SWAP, f = FilterMode.NOISE_OUT_END),
         )
         for ((i, a) in cases.withIndex()) {
             val m = mixer(9310L + i)
@@ -126,7 +127,9 @@ class MixerFilterAutomixTest {
                 sub = { k -> arrayOf(tone(165.0, 0.3f, chunk, k * chunk), tone(165.0, 0.3f, chunk, k * chunk)) },
             )
             var worst = 0f
-            for (j in 1 until out.left.size) worst = maxOf(worst, abs(out.left[j] - out.left[j - 1]))
+            // The noise riser is broadband by design, so its jumps are not steps: look before it starts.
+            val checked = if (a.filter == FilterMode.NOISE_OUT_END) out.left.size / 2 else out.left.size
+            for (j in 1 until checked) worst = maxOf(worst, abs(out.left[j] - out.left[j - 1]))
             // 110/165 Hz tones slew about 0.014/sample; a cut ramped over 480 samples adds little. A step is ~0.3.
             assertTrue(worst < 0.1f, "${a.describe()} largest jump $worst")
             assertTrue(out.left.all { it.isFinite() && abs(it) <= 1f }, a.describe())

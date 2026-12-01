@@ -59,6 +59,34 @@ class TransitionEffectBusTest {
     }
 
     @Test
+    fun `a noise riser recipe runs on the bus, is silent early and loud late, and ends with the window`() {
+        val bus = TransitionEffectBus().apply { ensureAllocated() }
+        val main = track()
+        val base = TransitionRecipe(TransitionStrategy.ABSOLUTE_FALLBACK, fade + 24_000, BeatSyncConfig(false, 0f))
+        val r = AutomixRecipeBuilder.build(
+            base, fade, ResolvedAxes(VolumeMode.SMOOTH_CROSSFADE, EqMode.START_BASS_SWAP, FilterMode.NOISE_OUT_END, EffectMode.NONE),
+            null, 24_000.0,
+        )
+        assertEquals(EffectType.NOISE, r.effect?.type)
+        bus.onRecipe(r, main)
+        assertEquals(TransitionEffectBus.State.ACTIVE, bus.stateForTest)
+        var at = 0L
+        var earlyPeak = 0f
+        var latePeak = 0f
+        while (at < fade) {
+            bus.step(r, at, main)
+            if (at < fade / 4) earlyPeak = maxOf(earlyPeak, bus.wetPeak())
+            if (at > fade - 20_000) latePeak = maxOf(latePeak, bus.wetPeak())
+            at += chunk
+        }
+        assertEquals(0f, earlyPeak)
+        assertTrue(latePeak > 0.05f, "riser at the end: $latePeak")
+        assertEquals(TransitionEffectBus.State.DRAINING, bus.stateForTest)
+        repeat(8) { bus.step(null, 0L, main, null) }
+        assertTrue(bus.isIdle, "no ringing tail after the riser")
+    }
+
+    @Test
     fun `no effect or no allocation leaves the bus idle`() {
         val noEffect = TransitionEffectBus().apply { ensureAllocated() }
         noEffect.onRecipe(recipe(EffectMode.NONE), track())

@@ -45,6 +45,11 @@ internal object AutomixRecipeBuilder {
     private const val DELAY_FEEDBACK = 0.3f
     private const val DELAY_REPEATS = 5.8
     private const val OUT_END_SEND = 0.75f
+    private const val NOISE_PEAK = 0.7f
+    private const val NOISE_BARS = 2
+    private const val NOISE_MIN_START = 0.4
+    private const val NOISE_FALLBACK_LENGTH = 0.6
+    private const val NOISE_CUT_SAMPLES = 480
     private const val ECHO_MIN_DELAY = 4_800
     private const val ECHO_MAX_DELAY = 31_200
     private const val ECHO_FALLBACK_BEAT = 24_000.0
@@ -115,7 +120,7 @@ internal object AutomixRecipeBuilder {
         addVolume(list, f, axes, w, dryCut, swapRamp)
         addEq(list, f, axes.eq, w, swapRamp)
         addFilter(list, f, axes.filter)
-        val effect = addEffect(list, f, axes.effect, beatPeriodSamples, dryCut)
+        val effect = addEffect(list, f, axes.effect, beatPeriodSamples, dryCut) ?: addNoise(list, f, axes.filter, beatPeriodSamples)
         return base.copy(
             automations = list,
             fadeSamples = f,
@@ -274,6 +279,7 @@ internal object AutomixRecipeBuilder {
                 sweep(out, ob, FilterType.HIGH_PASS, f, MIN_HZ, HIGHPASS_OUT_HZ)
                 sweep(out, ib, FilterType.HIGH_PASS, f, HIGHPASS_OUT_HZ, MIN_HZ)
             }
+            FilterMode.NOISE_OUT_END -> sweep(out, ob, FilterType.HIGH_PASS, f, MIN_HZ, HIGHPASS_HALF_HZ)
             FilterMode.HIGHPASS_IN_LOWPASS_OUT -> {
                 sweep(out, ob, FilterType.LOW_PASS, f, BYPASS_HZ, LOWPASS_FLOOR_HZ)
                 sweep(out, ib, FilterType.HIGH_PASS, f, HIGHPASS_OUT_HZ, MIN_HZ)
@@ -312,6 +318,24 @@ internal object AutomixRecipeBuilder {
             }
             else -> tempoDelay(out, f, effect, beat, dryCut)
         }
+    }
+
+    /**
+     * The noise riser of `noiseOutEnd`: it grows over the last two bars (one bar, or the last 60% of the
+     * window, when two do not fit) and drops to zero over 10 ms at the end of the window. It borrows the
+     * recipe's effect slot, which the selector keeps free of other effects in this mode.
+     */
+    private fun addNoise(out: MutableList<ParamAutomation>, f: Long, filter: FilterMode, beat: Double?): EffectParams? {
+        if (filter != FilterMode.NOISE_OUT_END) return null
+        val bar = (beat?.takeIf { it > 0.0 } ?: ECHO_FALLBACK_BEAT) * BEATS_PER_BAR
+        var length = NOISE_BARS * bar
+        if (f - length < f * NOISE_MIN_START) length = bar
+        if (f - length < f * NOISE_MIN_START) length = f * NOISE_FALLBACK_LENGTH
+        val start = (f - length.roundToLong()).coerceIn(0L, f - NOISE_CUT_SAMPLES - 1)
+        val peak = (f - NOISE_CUT_SAMPLES).coerceAtLeast(start + 1)
+        out += ParamAutomation.EffectSend(start, peak, 0f, NOISE_PEAK, RampCurve.LINEAR)
+        out += ParamAutomation.EffectSend(peak, f, NOISE_PEAK, 0f, RampCurve.LINEAR)
+        return EffectParams(EffectType.NOISE, 0, 0f, 0f, 1)
     }
 
     /** Echo (feedback 0.45, filtered loop) or delay (feedback 0.3, open loop) at a fraction of the beat. */

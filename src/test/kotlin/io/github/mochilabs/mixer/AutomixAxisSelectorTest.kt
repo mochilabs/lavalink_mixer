@@ -92,6 +92,7 @@ class AutomixAxisSelectorTest {
                 )) ||
                 (a.eq == EqMode.THREE_BAND_FADE && a.volume !in setOf(VolumeMode.SMOOTH_CROSSFADE, VolumeMode.OVERLAP)) ||
                 (a.eq == EqMode.NONE && a.volume.isOverlapping) ||
+                (a.filter == FilterMode.NOISE_OUT_END && (a.effect != EffectMode.NONE || a.volume == VolumeMode.CENTER_CUT)) ||
                 // A high-passed incoming track brings its bass late; a high-passed outgoing one loses it early.
                 (a.filter.highpassesIncoming && a.eq !in setOf(EqMode.END_BASS_SWAP, EqMode.NONE, EqMode.BASS_FADE_OUT)) ||
                 (a.filter.highpassesIncoming && a.volume in setOf(
@@ -296,6 +297,21 @@ class AutomixAxisSelectorTest {
             val x = AutomixAxisSelector.select(ctx, afterEcho, seed).axes.effect
             assertFalse(x.family == EffectFamily.ECHO, "seed $seed picked $x right after an echo")
         }
+    }
+
+    @Test
+    fun `the noise riser needs a sure beat and a long window and never shares the effect slot`() {
+        fun ok(ctx: SelectorInputs, x: EffectMode = EffectMode.NONE, e: EqMode = EqMode.START_BASS_SWAP) = AutomixAxisSelector.eligible(
+            ResolvedAxes(VolumeMode.SMOOTH_CROSSFADE, e, FilterMode.NOISE_OUT_END, x), ctx,
+        )
+        assertTrue(ok(inputs(fadeMs = 4000L)))
+        assertFalse(ok(inputs(fadeMs = 3000L)), "needs 3.5 s")
+        assertFalse(ok(inputs(fadeMs = 8000L, outGrid = grid(conf = 0.2f))), "needs a sure beat")
+        assertFalse(ok(inputs(fadeMs = 8000L), x = EffectMode.REVERB_OUT_END))
+        assertFalse(ok(inputs(fadeMs = 8000L), x = EffectMode.DELAY_HALF_CUT_END))
+        // It high-passes the outgoing track, so the late bass swaps are out like for the other outgoing high-passes.
+        assertFalse(ok(inputs(fadeMs = 8000L), e = EqMode.CENTER_BASS_SWAP))
+        assertTrue(ok(inputs(fadeMs = 8000L), e = EqMode.NONE))
     }
 
     @Test

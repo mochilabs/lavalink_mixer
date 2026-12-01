@@ -68,7 +68,7 @@ class AutomixRecipeBuilderTest {
             }
             assertEquals(0f, r.effectSendAt(f), a.describe())
             assertEquals(0f, r.dryGainAt(f), a.describe())
-            assertEquals(a.effect == EffectMode.NONE, r.effect == null, a.describe())
+            assertEquals(a.effect == EffectMode.NONE && a.filter != FilterMode.NOISE_OUT_END, r.effect == null, a.describe())
         }
     }
 
@@ -420,6 +420,32 @@ class AutomixRecipeBuilderTest {
         val echoTail = assertNotNull(build(axes(x = EffectMode.ECHO_HALF_CUT_END)).effect).tailMaxSamples
         val delayTail = assertNotNull(build(axes(x = EffectMode.DELAY_HALF_CUT_END)).effect).tailMaxSamples
         assertTrue(delayTail < echoTail)
+    }
+
+    @Test
+    fun `noise out end high-passes the outgoing track and ramps a riser over the last bars`() {
+        // Beat 12000: two bars = 96000 fit before the end (start 0.6F), so the riser is two bars long.
+        val r = build(axes(e = EqMode.START_BASS_SWAP, fi = FilterMode.NOISE_OUT_END), beat = 12_000.0)
+        val p = assertNotNull(r.effect)
+        assertEquals(EffectType.NOISE, p.type)
+        assertEquals(FilterType.HIGH_PASS, r.filterTypeOf(TrackTarget.OUTGOING))
+        assertEquals(1_000f, r.filterCutoffHz(TrackTarget.OUTGOING, f))
+        assertTrue(r.filterCutoffHz(TrackTarget.INCOMING, f / 2).isNaN())
+        assertEquals(0f, r.effectSendAt(f - 96_000L - 1))
+        assertEquals(0.35f, r.effectSendAt(f - 48_000L - 240), 0.02f)
+        assertEquals(0.7f, r.effectSendAt(f - 480), 1e-3f)
+        assertTrue(r.effectSendAt(f - 100) < 0.2f, "dropped by the end")
+        assertEquals(0f, r.effectSendAt(f))
+        // Beat 24000: two bars (192000) would start before 0.4F, so one bar is used.
+        val one = build(axes(e = EqMode.START_BASS_SWAP, fi = FilterMode.NOISE_OUT_END), beat = 24_000.0)
+        assertEquals(0f, one.effectSendAt(f - 96_000L - 1))
+        assertTrue(one.effectSendAt(f - 90_000L) > 0f)
+        // A bar longer than the window falls back to the last 60%.
+        val long = build(axes(e = EqMode.START_BASS_SWAP, fi = FilterMode.NOISE_OUT_END), beat = 100_000.0)
+        assertEquals(0f, long.effectSendAt(f - Math.round(f * 0.6) - 1))
+        assertTrue(long.effectSendAt(f - Math.round(f * 0.6) + 10_000) > 0f)
+        // No effect axis, so no echo or reverb tail either.
+        assertTrue(r.automations.none { it is ParamAutomation.DryCut })
     }
 
     @Test

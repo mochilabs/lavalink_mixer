@@ -231,3 +231,12 @@
 - `fadeInFadeOut`과 금지하는 효과를 "리버브 아웃엔드·아웃센터"에서 "모든 `*OutEnd` + 리버브 아웃센터"로 넓혔다.
 - 계열 반복 패널티: 직전 효과와 계열이 같지만 모드가 다르면 `REPEAT_PENALTY`를 준다(다른 계열 효과가 거의 비슷한 점수일 때만).
 - **동점 처리 수정.** 기존 `jitter`는 서수를 선형으로 더해서 동점이면 항상 서수가 가장 큰 모드가 이겼다. 여섯 개가 동점인 컷 엔드 효과 중 `delayThreeQuarterCutEnd`만 나왔고 에코 4종은 한 번도 선택되지 않았다. 서수를 해시로 섞도록 바꿨다. 이전 4개 축의 동점 결과(예: 동점인 필터 둘 중 어느 쪽)가 바뀔 수 있으나 점수 차가 있는 선택은 그대로다.
+
+### 4단계 (`noiseOutEnd`)
+
+- 구현: `PcmBiquadFilter.setBandPass`(0 dB 피크, Q 1), 새 `audio/NoiseSweep`, `EffectType.NOISE`. `TransitionEffectBus`가 타입으로 프로세서를 고른다. 노이즈는 레시피의 효과 슬롯(`recipe.effect`)을 빌려 쓰므로 `axes.effect`는 `none`인데 `recipe.effect`는 null이 아니다.
+- 노이즈 레벨은 레시피 send 값 자체다. 입력 신호는 무시하고, 같은 값이 밴드패스 중심을 400Hz에서 8kHz까지 로그로 올린다(send 0.7에서 8kHz). 블록 256샘플마다 계수를 갱신한다. 생성기는 필드 기반 xorshift(좌우 시드 다름), 할당 없음(할당 테스트에 포함).
+- 길이: 마지막 2마디, 시작이 0.4F보다 앞서면 1마디, 그래도 앞서면 뒤 60%. 마지막 10ms에 send를 0으로 내려 창 끝에서 끊는다. 다운비트 위치는 빌더에 없으므로 창 끝에 맞춘다.
+- 꼬리 없음. 해제·조기 종료 때는 30ms 페이드로만 끝난다(스텝 방지).
+- 선택기: `beatSure`, F ≥ 3.5초. 비동기이고 `hardEnd`일 때 +0.35. 효과 축과 `centerCut`은 금지. outgoing HPF 계열이라 EQ는 `startBassSwap`, `quickBassCut`, `longBassCut`, `bassFadeOut`, `none`만.
+- 노이즈 구간은 의도적으로 광대역이라 `MixerFilterAutomixTest`의 샘플 간 점프 검사는 노이즈가 시작하기 전(창 절반)까지만 본다.

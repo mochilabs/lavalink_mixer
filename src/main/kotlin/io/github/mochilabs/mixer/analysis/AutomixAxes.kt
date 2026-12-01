@@ -41,15 +41,16 @@ enum class FilterMode(val wireName: String) {
     HIGHPASS_OUT("highpassOut"),
     HIGHPASS_HALF_OUT("highpassHalfOut"),
     HIGHPASS_IN_HIGHPASS_OUT("highpassInHighpassOut"),
-    HIGHPASS_IN_LOWPASS_OUT("highpassInLowpassOut");
+    HIGHPASS_IN_LOWPASS_OUT("highpassInLowpassOut"),
+    NOISE_OUT_END("noiseOutEnd");
 
     /** The incoming track starts high-passed, so its bass only arrives late in the window. */
     val highpassesIncoming: Boolean
         get() = this == HIGHPASS_IN || this == HIGHPASS_IN_HIGHPASS_OUT || this == HIGHPASS_IN_LOWPASS_OUT
 
-    /** The outgoing track is high-passed upward, so its bass leaves early in the window. */
+    /** The outgoing track is high-passed upward (the noise riser high-passes it too), so its bass leaves early. */
     val highpassesOutgoing: Boolean
-        get() = this == HIGHPASS_OUT || this == HIGHPASS_HALF_OUT || this == HIGHPASS_IN_HIGHPASS_OUT
+        get() = this == HIGHPASS_OUT || this == HIGHPASS_HALF_OUT || this == HIGHPASS_IN_HIGHPASS_OUT || this == NOISE_OUT_END
 }
 
 /** The kind of processor an effect mode runs; the selector avoids two of the same kind in a row. */
@@ -97,7 +98,7 @@ data class ResolvedAxes(
 
 enum class EqBand { LOW, MID, HIGH }
 
-enum class EffectType { REVERB, ECHO }
+enum class EffectType { REVERB, ECHO, NOISE }
 
 /**
  * Immutable effect settings carried by a recipe. The audio thread configures

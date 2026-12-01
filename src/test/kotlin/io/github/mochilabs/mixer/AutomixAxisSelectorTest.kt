@@ -213,6 +213,24 @@ class AutomixAxisSelectorTest {
     }
 
     @Test
+    fun `the tape stop needs no tempo but only pairs with cutting volumes and an unthinned outgoing track`() {
+        fun ok(v: VolumeMode, fi: FilterMode, ctx: SelectorInputs) =
+            AutomixAxisSelector.eligible(ResolvedAxes(v, EqMode.CENTER_BASS_SWAP, fi, EffectMode.TAPE_STOP), ctx)
+        val noBeat = inputs(fadeMs = 4000L, outGrid = null, inGrid = null)
+        assertTrue(ok(VolumeMode.FADE_IN_CUT_OUT, FilterMode.NONE, noBeat), "no tempo needed")
+        assertTrue(ok(VolumeMode.FADE_IN_CUT_OUT, FilterMode.LOWPASS_IN, noBeat))
+        assertTrue(ok(VolumeMode.FADE_IN_CUT_OUT_BAR_BEFORE, FilterMode.NONE, inputs(fadeMs = 8000L)))
+        assertFalse(ok(VolumeMode.FADE_IN_CUT_OUT, FilterMode.NONE, inputs(fadeMs = 2000L)), "window too short")
+        // The send point is before the fader, so a volume mode that fades the outgoing track early would let it jump back.
+        for (v in listOf(VolumeMode.SMOOTH_CROSSFADE, VolumeMode.LINEAR_CROSSFADE, VolumeMode.FADE_IN_FAST_OUT, VolumeMode.CUT_IN_FADE_OUT, VolumeMode.OVERLAP)) {
+            assertFalse(ok(v, FilterMode.NONE, inputs(fadeMs = 8000L)), v.wireName)
+        }
+        for (fi in listOf(FilterMode.LOWPASS_OUT, FilterMode.HIGHPASS_OUT, FilterMode.HIGHPASS_HALF_OUT, FilterMode.LOWPASS_IN_LOWPASS_OUT, FilterMode.NOISE_OUT_END)) {
+            assertFalse(ok(VolumeMode.FADE_IN_CUT_OUT, fi, inputs(fadeMs = 8000L)), fi.wireName)
+        }
+    }
+
+    @Test
     fun `synced pairs never get the noise riser over two full-level tracks`() {
         // The beat-alignment output tests pin their axes, so this is where the selector's own synced picks are checked:
         // a wideband riser over an overlap would mask the beats the sync lines up.

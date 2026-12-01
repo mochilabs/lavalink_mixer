@@ -33,6 +33,44 @@ class AutomixRecipeBuilderTest {
     ) = ResolvedAxes(v, e, fi, x)
 
     @Test
+    fun `the tape stop starts at the shared cut, crosses over inside the cut ramp, and runs to the window end`() {
+        val r = build(axes(v = VolumeMode.FADE_IN_CUT_OUT, x = EffectMode.TAPE_STOP), beat = null)
+        val p = assertNotNull(r.effect)
+        assertEquals(EffectType.TAPE_STOP, p.type)
+        // One second, since the window (5 s) is long enough; the cut and the stop start one second before the end.
+        val start = f - 48_000L
+        assertEquals(48_000, p.delaySamples)
+        assertEquals(TapeStop.FADE_SAMPLES, p.tailMaxSamples)
+        assertEquals(0f, r.effectSendAt(start - 1))
+        assertEquals(1f, r.effectSendAt(start + CUT_RAMP_SAMPLES), 1e-4f)
+        assertEquals(1f, r.effectSendAt(f - 1), 1e-4f)
+        assertEquals(1f, r.dryGainAt(start - 1))
+        assertEquals(0f, r.dryGainAt(start + CUT_RAMP_SAMPLES), 1e-4f)
+        // The dry and wet levels cross over without a hole or a bump: their sum stays within the cut ramp's bounds.
+        for (s in start..start + CUT_RAMP_SAMPLES step 40L) {
+            val sum = r.dryGainAt(s) + r.effectSendAt(s)
+            assertTrue(sum in 0.95f..1.05f, "dry+wet at $s: $sum")
+        }
+    }
+
+    @Test
+    fun `the tape stop shortens on a short window and follows an earlier bar cut`() {
+        val short = AutomixRecipeBuilder.build(base, 120_000L, axes(v = VolumeMode.FADE_IN_CUT_OUT, x = EffectMode.TAPE_STOP), null, null)
+        assertEquals(48_000, assertNotNull(short.effect).delaySamples, "2.5 s window: 40% is 1 s")
+        val tiny = AutomixRecipeBuilder.build(base, 48_000L, axes(v = VolumeMode.FADE_IN_CUT_OUT, x = EffectMode.TAPE_STOP), null, null)
+        assertEquals(19_200, assertNotNull(tiny.effect).delaySamples, "40% of a 1 s window")
+        // A bar before the end is earlier than the stop's own start here (4 beats of 0.5 s = 2 s): the stop starts at the
+        // cut and is capped at 1.5 s, so it ends before the window does.
+        val bar = build(axes(v = VolumeMode.FADE_IN_CUT_OUT_BAR_BEFORE, x = EffectMode.TAPE_STOP), beat = 24_000.0)
+        val p = assertNotNull(bar.effect)
+        assertEquals(72_000, p.delaySamples)
+        val cut = f - 96_000L
+        assertEquals(0f, bar.effectSendAt(cut - 1))
+        assertEquals(1f, bar.effectSendAt(cut + CUT_RAMP_SAMPLES), 1e-4f)
+        assertEquals(1f, bar.dryGainAt(cut - 1))
+    }
+
+    @Test
     fun `every axis combination builds on windows too short for its gates`() {
         // The selector never picks these, but forced axes skip its gates; the builder must clamp, not throw.
         for (tiny in listOf(1L, 100L, 480L, 960L, 2_000L)) for (a in allAxes()) {
@@ -263,8 +301,8 @@ class AutomixRecipeBuilderTest {
         assertEquals(0f, center.effectSendAt((f * 0.71).toLong()), 1e-4f)
         val params = assertNotNull(center.effect)
         assertEquals(EffectType.REVERB, params.type)
-        assertEquals(2.0f, params.rt60Sec)
-        assertEquals(120_000, params.tailMaxSamples)
+        assertEquals(1.0f, params.rt60Sec)
+        assertEquals(57_600, params.tailMaxSamples)
         val outEnd = build(axes(x = EffectMode.REVERB_OUT_END))
         assertEquals(0.45f, outEnd.effectSendAt(f - 1), 0.01f)
         assertEquals(0f, outEnd.effectSendAt(f))

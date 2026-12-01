@@ -54,7 +54,7 @@ enum class FilterMode(val wireName: String) {
 }
 
 /** The kind of processor an effect mode runs; the selector avoids two of the same kind in a row. */
-enum class EffectFamily { REVERB, ECHO, DELAY }
+enum class EffectFamily { REVERB, ECHO, DELAY, TAPE }
 
 /**
  * [isCutEnd]: the dry signal is cut near the end and only the wet tail remains.
@@ -79,7 +79,9 @@ enum class EffectMode(
     ECHO_ONE_CUT_END("echoOneCutEnd", EffectFamily.ECHO, isCutEnd = true, beatFraction = 1.0),
     ECHO_ONE_OUT_END("echoOneOutEnd", EffectFamily.ECHO, isOutEnd = true, beatFraction = 1.0),
     DELAY_HALF_CUT_END("delayHalfCutEnd", EffectFamily.DELAY, isCutEnd = true, beatFraction = 0.5),
-    DELAY_THREE_QUARTER_CUT_END("delayThreeQuarterCutEnd", EffectFamily.DELAY, isCutEnd = true, beatFraction = 0.75);
+    DELAY_THREE_QUARTER_CUT_END("delayThreeQuarterCutEnd", EffectFamily.DELAY, isCutEnd = true, beatFraction = 0.75),
+    /** The outgoing track slows and stops from the shared cut point to the end of the window; needs no tempo. */
+    TAPE_STOP("tapeStop", EffectFamily.TAPE, isCutEnd = true);
 
     /** Tempo-derived delay line (echo or delay), as opposed to the reverb. */
     val isTempoDelay: Boolean get() = beatFraction > 0.0
@@ -98,7 +100,7 @@ data class ResolvedAxes(
 
 enum class EqBand { LOW, MID, HIGH }
 
-enum class EffectType { REVERB, ECHO, NOISE }
+enum class EffectType { REVERB, ECHO, NOISE, TAPE_STOP }
 
 /**
  * Immutable effect settings carried by a recipe. The audio thread configures
@@ -107,6 +109,7 @@ enum class EffectType { REVERB, ECHO, NOISE }
  */
 data class EffectParams(
     val type: EffectType,
+    /** Delay length for echo; the stop length for the tape stop; unused otherwise. */
     val delaySamples: Int,
     val feedback: Float,
     val rt60Sec: Float,

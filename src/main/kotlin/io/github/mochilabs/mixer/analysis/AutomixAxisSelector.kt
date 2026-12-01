@@ -48,6 +48,7 @@ internal object AutomixAxisSelector {
     private const val REPEAT_PENALTY = 0.10f
     private const val DOUBLE_REPEAT_PENALTY = 0.25f
     private const val DENSITY_PENALTY = 0.15f
+    private const val TAPE_STOP_BONUS = 0.3f
 
     /**
      * Spread of the per-pair hash added to every score. Combinations within this much of the best take
@@ -105,6 +106,8 @@ internal object AutomixAxisSelector {
         EffectMode.NONE -> true
         EffectMode.REVERB_OUT_CENTER, EffectMode.REVERB_OUT_END -> c.fadeMs >= MID_GATE_MS
         EffectMode.REVERB_CUT_END -> c.fadeMs >= MID_GATE_MS && !c.sync
+        // The stop needs a window long enough to hear a slowdown, and no tempo at all.
+        EffectMode.TAPE_STOP -> c.fadeMs >= MID_GATE_MS
         // Echo and delay: a sure beat, no tempo sync, and room for two beats. Longer delays than a half beat must
         // also fit the 650 ms line, or the builder would clamp them off the beat grid (one beat needs about 92 bpm).
         else -> c.beatSure && !c.sync && c.fadeMs.toDouble() >= 2.0 * c.beatMs + 500.0 &&
@@ -140,6 +143,16 @@ internal object AutomixAxisSelector {
         if (a.filter.highpassesOutgoing && a.eq in setOf(
                 EqMode.CENTER_BASS_SWAP, EqMode.END_BASS_SWAP, EqMode.THREE_BAND_FADE,
             )
+        ) {
+            return false
+        }
+        // The stop is played from the send point, before the fader, so the outgoing track must still be at full level
+        // when it starts (a volume mode that cuts it) or it would jump back up. It also needs the outgoing signal
+        // whole: a high-pass would leave a thin hiss to slow down, and a low-pass a dull one.
+        if (a.effect == EffectMode.TAPE_STOP &&
+            (!a.volume.cutsOutgoing || a.filter == FilterMode.LOWPASS_OUT || a.filter.highpassesOutgoing ||
+                a.filter == FilterMode.LOWPASS_IN_LOWPASS_OUT || a.filter == FilterMode.LOWPASS_IN_HIGHPASS_OUT ||
+                a.filter == FilterMode.HIGHPASS_IN_LOWPASS_OUT)
         ) {
             return false
         }
@@ -253,6 +266,8 @@ internal object AutomixAxisSelector {
         var s = vScore(a.volume, c) + eq + fScore(a.filter, c) + xScore(a.effect, c)
         // Using a filter sweep and an effect together is a rare treat, not the default.
         if (a.filter != FilterMode.NONE && a.effect != EffectMode.NONE) s -= DENSITY_PENALTY
+        // The stop only pairs with the cutting volume modes, which carry no tempo bonus of their own on an unsure beat.
+        if (a.effect == EffectMode.TAPE_STOP) s += TAPE_STOP_BONUS
         return s
     }
 

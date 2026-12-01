@@ -37,8 +37,8 @@ internal object AutomixRecipeBuilder {
     private const val HIGHPASS_OUT_HZ = 4_500f
     private const val HIGHPASS_HALF_HZ = 1_000f
     private const val MIN_HZ = 20f
-    private const val REVERB_RT60_SEC = 2.0f
-    private const val REVERB_TAIL_SEC = 2.5
+    private const val REVERB_RT60_SEC = 1.0f
+    private const val REVERB_TAIL_SEC = 1.2
     private const val ECHO_FEEDBACK = 0.45f
     private const val ECHO_TAIL_CAP_SEC = 4.0
     private const val ECHO_REPEATS = 8.7
@@ -52,6 +52,8 @@ internal object AutomixRecipeBuilder {
     private const val NOISE_MIN_START = 0.4
     private const val NOISE_FALLBACK_LENGTH = 0.6
     private const val NOISE_CUT_SAMPLES = 480
+    private const val TAPE_STOP_SAMPLES = 48_000
+    private const val TAPE_STOP_MAX_FRACTION = 0.4
     private const val ECHO_MIN_DELAY = 4_800
     private const val ECHO_MAX_DELAY = 31_200
     private const val ECHO_FALLBACK_BEAT = 24_000.0
@@ -71,8 +73,12 @@ internal object AutomixRecipeBuilder {
     fun swapRampSamples(fadeSamples: Long): Int =
         (fadeSamples * SWAP_RAMP_FRACTION).roundToInt().coerceIn(SWAP_MIN_RAMP, SWAP_MAX_RAMP)
 
+    /** Stop length of the tape stop: one second, or 40% of a short window. */
+    private fun tapeStopSamples(f: Long): Long = min(TAPE_STOP_SAMPLES.toLong(), (f * TAPE_STOP_MAX_FRACTION).roundToLong()).coerceAtLeast(1L)
+
     private fun effectCutSample(fadeSamples: Long, effect: EffectMode): Long? = when (effect) {
         EffectMode.REVERB_CUT_END -> (fadeSamples * CUT_END_REVERB).roundToLong()
+        EffectMode.TAPE_STOP -> fadeSamples - tapeStopSamples(fadeSamples)
         else -> if (effect.isTempoDelay && effect.isCutEnd) (fadeSamples * CUT_END_ECHO).roundToLong() else null
     }
 
@@ -325,8 +331,20 @@ internal object AutomixRecipeBuilder {
                 send(out, f, REVERB_OUT_END_START, 1.0, 0f, REVERB_OUT_END_PEAK, RampCurve.EQUAL_POWER)
                 EffectParams(EffectType.REVERB, 0, 0f, REVERB_RT60_SEC, reverbTail)
             }
+            EffectMode.TAPE_STOP -> tapeStop(out, f, dryCut)
             else -> tempoDelay(out, f, effect, beat, dryCut)
         }
+    }
+
+    /**
+     * The stop starts where the outgoing dry signal is cut: the send crosses from 0 to 1 inside the cut ramp, so the
+     * dry fade-out and the stop's fade-in meet, and the stop then runs to the end of the window (at most 1.5 s).
+     */
+    private fun tapeStop(out: MutableList<ParamAutomation>, f: Long, dryCut: Long?): EffectParams {
+        val start = (dryCut ?: (f - tapeStopSamples(f))).coerceIn(0L, f - 1)
+        val length = min(f - start, 72_000L).coerceAtLeast(1L)
+        out += ParamAutomation.EffectSend(start, min(start + CUT_RAMP_SAMPLES, f), 0f, 1f, RampCurve.LINEAR)
+        return EffectParams(EffectType.TAPE_STOP, length.toInt(), 0f, 0f, TapeStop.FADE_SAMPLES)
     }
 
     /**

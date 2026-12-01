@@ -78,7 +78,7 @@ concurrent `getOrCreate` calls.
 | `CrossfadeEngine` | Prepares and starts an overlap on the deck, drives the fade gains, and performs the handoff or abort. |
 | `OverlayController` | Owns the announcement queue, the sequential overlay on the deck, and parallel overlay slots. |
 | `FeederElection` | Elects the `MixerFilter` instance that feeds the mixer and watches the filter heartbeat. |
-| `TransitionEffectBus` | Owns the automix reverb and echo state and their ringing tail. It belongs to the guild mixer, not to a filter, so the tail survives the new filter chain Lavaplayer builds at a handoff. |
+| `TransitionEffectBus` | Owns the automix reverb, echo, noise riser, and tape stop state and their ringing tail. It belongs to the guild mixer, not to a filter, so the tail survives the new filter chain Lavaplayer builds at a handoff. |
 | `ProtocolController` | Owns protocol state, armed-track metadata, JIT requests, and the ordered action executor. |
 | `EpochGate` | Tracks the current epoch, reset grace window, and recent request fingerprints. |
 | `AnalysisCoordinator` | Schedules each guild's analysis scans one at a time, defers warmups and retries, and writes results to `AnalysisCaches`. |
@@ -518,7 +518,7 @@ the 10 ms dry-cut and cut-in gates sample by sample, and finally the wet signal.
 
 `TransitionEffectBus` moves through `IDLE`, `ACTIVE`, `DRAINING`, and a 30 ms `RELEASING`. It starts when
 the recipe has an effect, drains once the recipe sample passes `fadeSamples` (the send is zero from there),
-and ends when the tail bound is reached (2.5 s reverb; echo `min(8.7 x delay, 4 s)`, both with a 0.5 s
+and ends when the tail bound is reached (1.2 s reverb; tape stop 30 ms fade; echo `min(8.7 x delay, 4 s)`; reverb and echo release over 0.5 s
 linear release). The control side talks to it through OR-ed command bits (`requestRelease`, `setOwner`,
 `requestReset`) so a burst of commands cannot lose one. A handoff calls `setOwner(clone)`; the tail
 survives while the main track is the old outgoing track or that clone, and releases when anything else

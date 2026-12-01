@@ -45,6 +45,8 @@ internal object AutomixRecipeBuilder {
     private const val DELAY_FEEDBACK = 0.3f
     private const val DELAY_REPEATS = 5.8
     private const val OUT_END_SEND = 0.75f
+    private const val REVERB_OUT_END_START = 0.1
+    private const val REVERB_OUT_END_PEAK = 0.45f
     private const val NOISE_PEAK = 0.7f
     private const val NOISE_BARS = 2
     private const val NOISE_MIN_START = 0.4
@@ -288,8 +290,11 @@ internal object AutomixRecipeBuilder {
         }
     }
 
-    private fun send(out: MutableList<ParamAutomation>, f: Long, a: Double, z: Double, from: Float, to: Float) {
-        out += ParamAutomation.EffectSend((f * a).roundToLong(), (f * z).roundToLong(), from, to, RampCurve.LINEAR)
+    private fun send(
+        out: MutableList<ParamAutomation>, f: Long, a: Double, z: Double, from: Float, to: Float,
+        curve: RampCurve = RampCurve.LINEAR,
+    ) {
+        out += ParamAutomation.EffectSend((f * a).roundToLong(), (f * z).roundToLong(), from, to, curve)
     }
 
     /** Where a cut-end effect's send peaks: its own point, or earlier when the volume mode cuts first. */
@@ -314,7 +319,10 @@ internal object AutomixRecipeBuilder {
                 EffectParams(EffectType.REVERB, 0, 0f, REVERB_RT60_SEC, reverbTail)
             }
             EffectMode.REVERB_OUT_END -> {
-                send(out, f, 0.3, 1.0, 0f, 0.75f)
+                // The send is taken before the fader and the reverb gain is high, so a late linear ramp to 0.75 was
+                // heard only after the outgoing track had faded, as a loud wash over the incoming one. Start early and
+                // front-load the rise so the reverb builds while the outgoing track is still audible, and peak lower.
+                send(out, f, REVERB_OUT_END_START, 1.0, 0f, REVERB_OUT_END_PEAK, RampCurve.EQUAL_POWER)
                 EffectParams(EffectType.REVERB, 0, 0f, REVERB_RT60_SEC, reverbTail)
             }
             else -> tempoDelay(out, f, effect, beat, dryCut)

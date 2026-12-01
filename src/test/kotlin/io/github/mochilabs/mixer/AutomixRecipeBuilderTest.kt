@@ -266,8 +266,13 @@ class AutomixRecipeBuilderTest {
         assertEquals(2.0f, params.rt60Sec)
         assertEquals(120_000, params.tailMaxSamples)
         val outEnd = build(axes(x = EffectMode.REVERB_OUT_END))
-        assertEquals(0.75f, outEnd.effectSendAt(f - 1), 0.01f)
+        assertEquals(0.45f, outEnd.effectSendAt(f - 1), 0.01f)
         assertEquals(0f, outEnd.effectSendAt(f))
+        // The reverb must already be there while the outgoing track is still audible: a fifth of the peak by a
+        // quarter of the window, well over half by the middle (a linear ramp from 0.3F gave 0.27 of 0.75 at the middle).
+        assertEquals(0f, outEnd.effectSendAt((f * 0.1).toLong()), 1e-3f)
+        assertTrue(outEnd.effectSendAt(f / 4) > 0.45f * 0.2f, "send at a quarter: ${outEnd.effectSendAt(f / 4)}")
+        assertTrue(outEnd.effectSendAt(f / 2) > 0.45f * 0.55f, "send at the middle: ${outEnd.effectSendAt(f / 2)}")
         val cutEnd = build(axes(x = EffectMode.REVERB_CUT_END))
         assertEquals(0.85f, cutEnd.effectSendAt(Math.round(f * 0.85)), 1e-3f)
         assertEquals(1f, cutEnd.dryGainAt(Math.round(f * 0.85) - 1))

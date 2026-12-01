@@ -91,11 +91,12 @@ class AutomixPlanningTest {
             val axes = assertNotNull(recipe.axes, "no grids or features still gets a decided transition")
             assertEquals(recipe.fadeSamples, 5000L * 48)
             assertNotNull(plan.axesNote)
-            // Nothing is known, so the choice is the safe default.
+            // Nothing is known, so volume and EQ stay safe, but one tempo-free sweep or the reverb still runs.
             assertEquals(VolumeMode.SMOOTH_CROSSFADE, axes.volume)
             assertEquals(EqMode.CENTER_BASS_SWAP, axes.eq)
-            assertEquals(FilterMode.NONE, axes.filter)
-            assertEquals(EffectMode.NONE, axes.effect)
+            assertTrue(axes.filter != FilterMode.NONE || axes.effect != EffectMode.NONE, axes.describe())
+            assertTrue(axes.filter in setOf(FilterMode.NONE, FilterMode.LOWPASS_OUT), axes.describe())
+            assertTrue(axes.effect in setOf(EffectMode.NONE, EffectMode.REVERB_OUT_END), axes.describe())
         }
     }
 

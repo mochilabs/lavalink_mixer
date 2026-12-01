@@ -133,13 +133,14 @@ class AutomixAxisSelectorTest {
     }
 
     @Test
-    fun `no analysis picks a smooth crossfade with a center bass swap, deterministically`() {
+    fun `no analysis still picks a sweep or reverb, with a smooth crossfade and center swap, deterministically`() {
         val ctx = inputs(fadeMs = 5000L, base = null, outGrid = null, inGrid = null, out = null, inc = null)
         val first = AutomixAxisSelector.select(ctx, none, seed = 3)
         assertEquals(VolumeMode.SMOOTH_CROSSFADE, first.axes.volume)
         assertEquals(EqMode.CENTER_BASS_SWAP, first.axes.eq)
-        assertEquals(FilterMode.NONE, first.axes.filter)
-        assertEquals(EffectMode.NONE, first.axes.effect)
+        // No analysis is no reason for a plain fade: one tempo-free sweep or the reverb still runs, not both.
+        assertTrue(first.axes.filter != FilterMode.NONE || first.axes.effect != EffectMode.NONE, first.axes.describe())
+        assertTrue(first.axes.filter == FilterMode.NONE || first.axes.effect == EffectMode.NONE, first.axes.describe())
         repeat(5) { assertEquals(first, AutomixAxisSelector.select(ctx, none, seed = 3)) }
     }
 

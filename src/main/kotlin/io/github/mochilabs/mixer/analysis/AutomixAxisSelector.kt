@@ -197,7 +197,8 @@ internal object AutomixAxisSelector {
         if (c.rising && f == FilterMode.LOWPASS_IN) s += 0.25f
         if (c.rising && f == FilterMode.LOWPASS_IN_HIGHPASS_OUT) s += 0.3f
         if (c.falling && f == FilterMode.LOWPASS_OUT) s += 0.25f
-        if (c.noData && f == FilterMode.NONE) s += 0.1f
+        // Without any analysis there is still a safe sweep that needs no tempo, key, or energy.
+        if (c.noData && f == FilterMode.LOWPASS_OUT) s += 0.2f
         if (!c.sync && c.beatSure && c.hardEnd && f == FilterMode.NOISE_OUT_END) s += 0.35f
         if (c.rising && f == FilterMode.HIGHPASS_IN) s += 0.25f
         if (c.falling && f == FilterMode.HIGHPASS_OUT) s += 0.25f
@@ -221,7 +222,7 @@ internal object AutomixAxisSelector {
         if (c.falling && x == EffectMode.REVERB_OUT_CENTER) s += 0.2f
         if (c.clash && (x == EffectMode.REVERB_OUT_CENTER || x == EffectMode.REVERB_CUT_END || x == EffectMode.REVERB_OUT_END)) s += 0.15f
         if (c.hardEnd && x.isCutEnd) s += 0.2f
-        if (c.noData && x == EffectMode.NONE) s += 0.1f
+        if (c.noData && x == EffectMode.REVERB_OUT_END) s += 0.2f
         return s
     }
 

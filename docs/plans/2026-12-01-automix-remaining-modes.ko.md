@@ -1,0 +1,216 @@
+# Automix 남은 21개 모드 — 구현 계획
+
+짝 문서: [2026-11-30-spotify-automix-effects.ko.md](2026-11-30-spotify-automix-effects.ko.md) (요구사항 · 규칙),
+[2026-11-30-spotify-automix-effects-impl.ko.md](2026-11-30-spotify-automix-effects-impl.ko.md) (구현 설계).
+이 문서는 이미 구현된 모드 위에 **빠진 21개를 어떤 순서로 어디에 추가하는지** 정한다.
+수치는 모두 초안이며 `AutomixRecipeBuilder` 상단 표에 모아 귀로 튜닝한다. 코드는 아직 바뀌지 않았다.
+
+개정: 2026-12-01 코드 대조 리뷰 반영 (저음 구멍 조합, 컷 지점 통합, 와이어 이름, 개수, 딜레이·노이즈 설계).
+
+## 1. 범위
+
+목표 목록은 볼륨 10 · EQ 8 · 필터 10(`none` 제외) · 효과 12(`none` 포함), 합계 40개다.
+지금 구현된 것은 19개, 남은 것은 21개다. enum 값으로 세면 지금 20개(필터 `none` 포함), 완료 후 41개다.
+
+| 축 | 목표 | 구현됨 | 추가 | 완료 후 enum 값 |
+|---|---|---|---|---|
+| 볼륨 | 10 | 5 | 5 | 10 |
+| EQ | 8 | 5 | 3 | 8 |
+| 필터 | 10 (+`none`) | 4 (+`none`) | 6 | 11 |
+| 효과 | 12 | 5 | 7 | 12 |
+
+조합 수는 5×5×5×5 = 625에서 10×8×11×12 = 10,560으로 늘어난다.
+
+## 2. 모드 정의와 와이어 이름
+
+`ResolvedAxes.describe()`와 REST에 노출되는 이름은 camelCase다. F는 전환 길이(fade), bar는 4박 길이(outgoing 그리드 기준)다.
+
+### 볼륨 (5)
+
+| 와이어 이름 | 정의 |
+|---|---|
+| `centerCut` | 창 중앙(0.5F)에서 outgoing 컷(`DryCut`, 램프 10ms), 같은 지점에서 incoming 컷 인(`CutIn`). 그리드가 있으면 가까운 마디선에 스냅 |
+| `linearCrossfade` | outgoing 1→0, incoming 0→1을 F 전체에 걸쳐 **선형**으로 교차 (`smoothCrossfade`는 S자). `crossfade`는 로그의 `strategy=crossfade`, 설정 `crossfade.mode`와 겹쳐서 쓰지 않는다 |
+| `fadeInFastOut` | incoming은 F 전체에 걸쳐 페이드 인, outgoing은 앞 25%에서 빠르게 아웃 |
+| `fadeInCutOutBarBefore` | incoming 페이드 인, outgoing은 풀볼륨 유지 후 종료 1마디 전(`F - bar`, 다운비트가 확실하면 그 마디선)에 컷 |
+| `overlapCutOutBarBefore` | `overlap` 곡선(둘 다 1.0, 앞쪽에서 incoming이 빠르게 올라옴) + 같은 컷 위치 |
+
+### EQ (3)
+
+| 와이어 이름 | 정의 |
+|---|---|
+| `none` | EQ 자동화 없음. 체인은 지금처럼 2밴드 크로스오버를 지나며 게인 1로 합친다(LR4 합은 올패스라 들리는 차이 없음). 스킵 경로는 만들지 않는다 |
+| `longBassCut` | outgoing 저음을 앞 5%에서 0.25F까지 등파워로 0으로 내린 뒤 끝까지 0으로 유지. incoming 저음은 건드리지 않는다. **정의 확정 필요** (8절) |
+| `bassFadeOut` | outgoing 저음을 F 전체에 걸쳐 등파워로 1→0. incoming 저음은 건드리지 않는다 |
+
+세 컷 계열의 차이는 램프 길이가 아니라 **저음이 빠진 상태가 언제부터 유지되는지**로 둔다.
+`quickBassCut`은 5%에서 8ms로 바로 빠지고, `longBassCut`은 0.25F까지 천천히 빠지며, `bassFadeOut`은 끝에서야 0이 된다.
+
+### 필터 (6)
+
+| 와이어 이름 | outgoing | incoming |
+|---|---|---|
+| `highpassIn` | — | HPF 4500→20Hz |
+| `highpassOut` | HPF 20→4500Hz | — |
+| `highpassHalfOut` | HPF 20→약 1kHz | — |
+| `highpassInHighpassOut` | HPF 20→4500Hz | HPF 4500→20Hz |
+| `highpassInLowpassOut` | LPF 20kHz→220Hz | HPF 4500→20Hz |
+| `noiseOutEnd` | HPF 20→약 1kHz + 노이즈 라이저 | — |
+
+- 스윕은 기존 `FilterCutoff`(`logarithmic = true, holdEnd = true`)를 쓴다. 필터는 트랙마다 하나라 outgoing과 incoming이 서로 다른 타입이어도 된다. 새 DSP 없음.
+- 로그 스윕이라 4500→20Hz의 0.2F 지점은 약 1.5kHz, 0.5F 지점은 약 300Hz다. EQ 조합 규칙(4절)은 이 값을 기준으로 정했다.
+- `noiseOutEnd`만 신규 DSP다(3절 5항). A에는 HPF 스윕을 걸고, 끝 2마디에 화이트 노이즈를 BPF 스윕으로 섞는다(8절 4·5항).
+
+### 효과 (7)
+
+지연은 기존 `echoHalfCutEnd`와 같은 공식 `fraction × 60000 / BPM`이며 `ECHO_MIN_DELAY`(4,800)~`ECHO_MAX_DELAY`(31,200 = 650ms) 안으로 클램프한다.
+
+| 와이어 이름 | 지연 | 피드백 | 끝 처리 |
+|---|---|---|---|
+| `echoHalfOutEnd` | 1/2박 | 0.45 | 아웃 엔드 |
+| `echoThreeQuarterCutEnd` | 3/4박 | 0.45 | 컷 엔드 |
+| `echoThreeQuarterOutEnd` | 3/4박 | 0.45 | 아웃 엔드 |
+| `echoOneCutEnd` | 1박 | 0.45 | 컷 엔드 |
+| `echoOneOutEnd` | 1박 | 0.45 | 아웃 엔드 |
+| `delayHalfCutEnd` | 1/2박 | 0.3, 루프 필터 끔 | 컷 엔드 |
+| `delayThreeQuarterCutEnd` | 3/4박 | 0.3, 루프 필터 끔 | 컷 엔드 |
+
+- 효과 축은 **send와 dry 컷만** 정한다. dry가 서서히 줄어드는 것은 볼륨 축의 일이다.
+  - 컷 엔드: send를 올리다가 컷 지점에서 outgoing dry를 자르고(`DryCut`), wet 꼬리만 incoming 위로 흘린다.
+  - 아웃 엔드: `DryCut` 없이 send를 F 끝까지 올린다(`reverbOutEnd`와 같은 형태).
+- 딜레이는 같은 `TempoSyncedEcho`에 피드백을 낮추고 루프 필터를 끈 것이다(8절 3항). 꼬리 상한도 반복 수에 맞춰 짧게 잡는다.
+
+## 3. 구조상 바뀌는 곳
+
+1. **`AutomixAxes.kt`**
+   - enum 4개에 값 추가.
+   - `EffectMode`에 `cutEnd: Boolean`, `family`(REVERB/ECHO/DELAY) 속성을 생성자 인자로 둔다. `isCutEnd`는 목록 비교 대신 이 속성을 읽는다.
+   - `VolumeMode`에 `cutsOutgoing: Boolean` 속성을 둔다(`fadeInCutOut`, `centerCut`, `*CutOutBarBefore`).
+   - `EffectType`은 `REVERB`, `ECHO`, `NOISE`로 바꾼다(`ECHO_HALF` 이름 변경). `EffectType`은 외부에 노출되지 않는다. 딜레이는 `ECHO` + 낮은 피드백이므로 별도 타입을 두지 않는다.
+2. **`AutomixRecipeBuilder.kt`**
+   - **컷 지점 통합.** `dryCutSample(f, effect)`를 `outgoingCutSample(f, axes, barSamples)`로 바꾼다. 볼륨 컷과 효과 컷 중 **이른 쪽 하나**를 정하고, 다음 셋이 모두 그 값을 쓴다.
+     - `DryCut` 하나만 넣는다.
+     - `swapPoint`의 클램프(`w ≤ cut - swapRamp`). 지금은 효과 컷만 넘겨서 볼륨 컷 앞에서 스왑이 늦어질 수 있다.
+     - 효과 send 구간. send는 페이더 앞 신호(`mainPre`)를 받으므로, 컷 뒤까지 send가 열려 있으면 들리지 않는 신호로 wet이 만들어진다. send 끝을 컷 지점으로 당긴다.
+   - `addVolume`, `addEq`, `addFilter`, `addEffect`에 분기 추가.
+   - 에코/딜레이는 `echo(fraction, feedback, cutEnd)` 공통 함수 하나로 만든다. send 시작은 지금처럼 컷(또는 F) 2박 앞이다.
+   - 노이즈는 `recipe.effect` 자리에 `EffectParams(type = NOISE, ...)`로 넣고, 레벨은 `EffectSend`로 자동화한다. 노이즈와 효과 동시 사용은 금지(4절)라서 슬롯이 겹치지 않는다.
+3. **`AutomixAxisSelector.kt`**
+   - 모드마다 게이트·점수·금지 조합 추가(4절).
+   - **후보 줄이기.** 지금은 625개 조합을 모두 만든 뒤 게이트를 본다. 축마다 단독 게이트를 먼저 걸러 후보 목록을 만들고, 그 곱에서만 `crossOk`를 본다. `select`는 guild `lock`을 잡은 채 돈다(`AxisSelectionCache.getOrSelectLocked`).
+   - **계열 반복 패널티.** 에코 계열 7종은 점수 조건이 같아서 jitter로 하나가 뽑히고, 지금의 enum 값 단위 패널티로는 "매번 에코"가 걸러지지 않는다. 직전 효과와 `family`가 같으면 `REPEAT_PENALTY`를 따로 준다.
+4. **`TempoSyncedEcho.kt`**: 지연 버퍼는 1초(48,000)다. 에코 1박은 BPM 약 92 이상에서만 상한 650ms 안에 들어온다. 이번에는 버퍼를 늘리지 않고 느린 곡은 게이트로 막는다. 피드백은 이미 `EffectParams`로 받는다. 딜레이용 `loopFilter` 플래그 하나만 추가한다(끄면 루프의 HPF/LPF를 건너뜀).
+5. **신규 `audio/NoiseSweep.kt`** (4단계)
+   - `TransitionEffectProcessor` 구현. `processAdd`의 입력 신호는 쓰지 않고, send 값을 노이즈 레벨로 쓴다.
+   - 노이즈는 필드 상태 xorshift로 만든다(`java.util.Random`은 원자 연산을 쓰므로 쓰지 않는다).
+   - `PcmBiquadFilter`에 `setBandPass`를 추가한다(지금은 low/high/all-pass만 있다).
+   - 버퍼와 필터는 생성자에서 잡는다. `TransitionEffectBus.ensureAllocated`가 노이즈 프로세서도 만들고, `activate`는 `type`으로 프로세서를 고른다.
+6. **문서·API**: `api/openapi.yaml`의 `CurrentTransitionAxes` enum(418~422행), README(.ko), `docs/migration(.ko).md`. 기존 와이어 이름을 쓰는 테스트 5개(`AutomixAxisSelectorTest`, `AutomixRecipeBuilderTest`, `MixerFilterAutomixTest`, `TransitionEffectsDspTest`, `TransitionEffectBusTest`). `examples/`에는 사용처가 없다.
+
+## 4. 선택기 규칙 (초안)
+
+점수 없는 모드는 영원히 뽑히지 않으므로 모드마다 최소 한 가지 "선택될 상황"을 정한다.
+
+| 모드 | 게이트 | 점수가 오르는 상황 |
+|---|---|---|
+| `centerCut` | 데이터 있음, F ≥ 2.5s | 키 충돌(`clash`) |
+| `linearCrossfade` | 항상 | 박자 동기(`sync`)이고 데이터 있음 |
+| `fadeInFastOut` | F ≥ 2.5s | outgoing이 더 큼(`falling`), 키 충돌 |
+| `fadeInCutOutBarBefore` | `beatSure`, F ≥ 2 bar | 끝이 abrupt(`hardEnd`) |
+| `overlapCutOutBarBefore` | `sync`, 키 충돌 없음, `beatSure`, F ≥ 3.5s | 박자 동기 |
+| EQ `none` | 항상 | 컷 계열 볼륨(컷이 저음 충돌을 가림) |
+| `longBassCut` | F ≥ 2.5s | 키 충돌 |
+| `bassFadeOut` | F ≥ 2.5s | 에너지 하강(`falling`) |
+| 필터 HPF 5종 | F ≥ 2.5s (인+아웃 조합은 3.5s) | 에너지 상승(`rising`)은 `highpassIn`, 하강은 `highpassOut` 계열 |
+| `noiseOutEnd` | `beatSure`, F ≥ 3.5s | 박자 비동기에서 끝이 abrupt |
+| 에코 1/2 `OutEnd` | `echoHalfCutEnd`와 같은 게이트 | 박자 비동기 |
+| 에코 3/4, 1 | 위 게이트 + 지연 ≤ 650ms | 박자 비동기 |
+| 딜레이 | 에코와 같은 게이트 | 박자 비동기이고 `hardEnd`가 아님(가벼운 반복) |
+
+### 금지 조합 (기존 `crossOk`에 추가)
+
+**저음 구멍.** A의 저음이 빠졌는데 B의 저음이 아직 안 들어오는 구간이 생기는 조합이다.
+
+| 조합 | 이유 |
+|---|---|
+| `centerCut` + `endBassSwap` | 0.5F에 A가 꺼지고 B의 저음은 0.8F까지 0 |
+| `centerCut` + `threeBandFade` | B의 LOW 밴드가 0.35F~0.85F에 걸쳐 올라옴. `threeBandFade`는 `swapPoint` 클램프를 받지 않음 |
+| `*CutOutBarBefore` + `threeBandFade` | 같은 이유. 컷이 0.85F보다 이를 수 있음 |
+| HPF in 계열(`highpassIn`, `highpassInHighpassOut`, `highpassInLowpassOut`) + `startBassSwap`·`centerBassSwap` | 스왑 지점에서 B의 HPF가 약 1.5kHz~300Hz라 B의 저음이 막힘 |
+| HPF in 계열 + `threeBandFade` | 기존 lowpassIn 금지와 같은 이유(밴드 곡선과 스윕이 겹침) |
+| HPF out 계열(`highpassOut`, `highpassHalfOut`, `highpassInHighpassOut`, `lowpassInHighpassOut`) + `endBassSwap` | A의 저음이 일찍 빠지고 B의 저음은 0.8F까지 0 |
+
+`*CutOutBarBefore`와 `fadeInCutOut`의 볼륨 컷 앞 스왑은 3절 2항의 컷 지점 통합으로 `swapPoint`가 당겨지므로 금지하지 않는다.
+
+**컷과 효과.**
+- `centerCut` + 효과 전부(`none` 제외) 금지. A가 0.5F에 꺼지므로 효과가 걸릴 dry가 없다.
+- `*CutOutBarBefore` + 컷 엔드 효과는 허용한다. 3절 2항의 통합으로 컷 하나, send 구간도 그 컷에 맞춘다.
+- 기존 규칙(`overlap`·`fadeInFadeOut` + 컷 엔드 금지)은 `cutEnd` 속성으로 새 컷 엔드 모드에도 적용된다.
+
+**밀도.**
+- `noiseOutEnd` + 효과 전부(`none` 제외) 금지. 이펙트 버스 슬롯도 하나다.
+- `linearCrossfade`, `fadeInFastOut` + `threeBandFade` 금지. 밴드 곡선이 페이더와 겹친다.
+
+점수에는 기존 `repeatPenalty`와 3절 3항의 계열 패널티를 쓴다. 새 모드가 자주 나오는지는 4단계 이후 렌더 데모로 확인하고 `rawScore`를 조정한다.
+
+## 5. 단계
+
+네 단계는 같은 파일(builder, selector, axes)을 건드리므로 순서대로 진행한다. 단계마다 코드·선택기·enum/API/문서·테스트를 묶어 한 번에 커밋한다.
+
+| 단계 | 내용 | 신규 모드 | DSP |
+|---|---|---|---|
+| 1 | 컷 지점 통합 + 축 속성(`cutEnd`, `family`, `cutsOutgoing`) + 볼륨 5 + EQ 3 + 선택기 후보 줄이기 | 8 | 없음 |
+| 2 | 필터 HPF 5종 + HPF·EQ 금지 조합 | 5 | 없음 (`FilterCutoff` 재사용) |
+| 3 | 효과 7종, 에코 공통 함수, 계열 반복 패널티 | 7 | `TempoSyncedEcho`에 `loopFilter` 플래그 |
+| 4 | `noiseOutEnd` | 1 | 신규 `NoiseSweep`, `setBandPass` |
+
+1단계의 컷 지점 통합은 기존 모드의 레시피를 바꾸지 않아야 한다(컷이 하나뿐인 지금 조합은 결과가 같다). `AutomixRecipeBuilderTest`의 기존 기대값으로 확인한다.
+
+## 6. 제약
+
+- 오디오 스레드(`MixerFilter.process` 이하)에서 새로 추가하는 코드는 할당·락·박싱 금지. 노이즈 프로세서의 버퍼는 생성자에서 잡는다.
+- `CrossfadeEngine`·`AnalysisCoordinator`의 락 규칙과 `playerMutationLock` 순서는 건드리지 않는다. 이 작업은 레시피 생성, 선택기, 이펙트 버스의 프로세서 선택, DSP에 한정된다.
+- `simple` 모드 출력은 그대로여야 한다(`SimpleModeGoldenTest`가 비트 단위로 고정).
+- 와이어 이름은 한 번 노출되면 바꾸기 어렵다. 이름은 이 문서의 2절로 확정한 뒤 시작한다.
+- 선택기는 guild `lock` 안에서 돈다. 후보 줄이기 후 최악의 입력(모든 게이트 통과)에서 시간을 재고, 1ms를 넘으면 더 줄인다.
+
+## 7. 테스트
+
+- `AutomixAxisSelectorTest`
+  - 모드 커버리지 20개 → 41개: 모든 enum 값이 어떤 입력에서든 최소 한 번 선택된다. 에코 계열은 jitter로 갈리므로 seed를 여러 개 돌린다.
+  - 금지 조합 전수 검사. 특히 4절의 저음 구멍 표를 하나씩 고정한다.
+  - 반복 패널티와 계열 패널티.
+- `AutomixRecipeBuilderTest`
+  - 새 모드별 자동화 표: 구간, 곡선, 컷 위치가 F와 bar 안에 있음.
+  - 컷 지점 통합: `DryCut`이 하나, `swapPoint ≤ cut - swapRamp`, 효과 send 끝 ≤ 컷.
+  - 저음 연속성: 모든 허용 조합에서 F 전체를 훑어, A와 B의 저음 게인(EQ × HPF 근사 × 볼륨) 합이 일정 값 아래로 오래 떨어지지 않음.
+- `TransitionEffectsDspTest`, `TransitionEffectBusTest`: 에코 3/4·1, 딜레이, 노이즈 — NaN 없음, 출력 범위, 꼬리가 상한 안에서 끝남, 청크당 할당 0, 노이즈 타입의 프로세서 선택.
+- `MixerFilterAutomixTest`: 새 컷 모드의 클릭 없음(컷 램프), 출력 범위·스파이크.
+- 전체 `./gradlew build` (약 4분, 백그라운드).
+- 청취 검증: 테스트 전용으로 축을 강제하는 장치를 두고, 실제 두 곡으로 모드별 데모를 렌더한다. 이 환경에서는 직접 들을 수 없어 로그와 무음/클리핑 검사까지만 검증하고, 청감은 사용자가 확인한다.
+
+## 8. 확정된 결정 (2026-12-01)
+
+1. **와이어 이름**: 선형 크로스페이드는 `linearCrossfade`.
+2. **`longBassCut`**: A 저음을 5%부터 0.25F까지 등파워로 내리고 끝까지 0. B 저음은 그대로.
+3. **딜레이**: `TempoSyncedEcho`에 피드백 0.3, 루프 필터(220Hz HPF / 4.2kHz LPF) 끔. 에코(0.45, 필터 켬)보다 반복이 적고 원음처럼 밝게 들려 귀로 구분된다. `EffectParams`에 `loopFilter: Boolean`을 추가하고 오디오 스레드에서는 분기만 한다. 2절 효과 표의 딜레이 피드백 0.25는 이 값으로 대체한다.
+4. **`noiseOutEnd`**: 필터 축 유지(목록과 API 일치). 노이즈 라이저에 **A의 HPF 스윕(20Hz→약 1kHz)을 포함**한다. 그래서 2절 필터 표의 outgoing 칸은 "HPF 20→1kHz"로 본다.
+5. **노이즈 타이밍**: 컷 지점(또는 F) 2마디 전부터 노이즈가 커지며 BPF가 올라가고, 마지막 다운비트에서 끊긴다. 2마디가 F보다 길면 1마디, 그래도 길면 F의 뒤 60%.
+6. **청취 검증**: 테스트 전용 축 강제 장치로 오프라인 렌더. 단계마다 모드별 전환 앞뒤 약 30초 mp3를 보낸다. 해당 축만 새 모드, 나머지는 `smoothCrossfade/centerBassSwap/none/none`. 박자 동기 모드는 BPM이 가까운 쌍(167/170), 비동기 모드(에코·딜레이 등)는 BPM이 먼 쌍(122/185)으로 렌더한다.
+7. **진행**: 데모를 보낸 뒤 기다리지 않고 다음 단계로 간다. 청감 피드백은 builder 상단 수치 표로 나중에 반영한다.
+8. **브랜치**: `feat/automix-remaining-modes` 하나에 단계별 커밋 4개. 푸시와 PR은 끝난 뒤 따로 정한다.
+9. **효과 빈도 목표**: 전환의 약 30%에 필터나 효과가 들어간다. 4단계 후 무작위 곡 쌍 입력으로 비율을 재서 `rawScore`를 맞춘다.
+
+## 9. 구현 중 바뀐 점
+
+### 1단계 (볼륨 5 + EQ 3)
+
+- `EffectMode.family` 속성은 쓰는 곳이 3단계라서 그때 추가한다. 1단계에는 `VolumeMode.cutsOutgoing`, `VolumeMode.isOverlapping`만 넣었다.
+- EQ `none`은 F ≥ 2.5초에서만 허용하고(짧은 창은 계속 `quickBassCut`만), `overlap`·`overlapCutOutBarBefore`와는 같이 쓰지 않는다(두 곡이 풀레인지로 오래 겹침).
+- `fadeInFastOut`은 outgoing이 0.25F에 사라지므로 `centerBassSwap`·`endBassSwap`·`threeBandFade`와 금지하고, `startBassSwap`의 incoming 저음 상승을 0.25F 안으로 클램프한다. `endBassSwap`은 `centerCut`과도 금지(4절)한다.
+- `centerCut`의 컷은 마디 길이로 스냅하되 0.35F~0.65F 밖이면 0.5F로 둔다. 분석 데이터가 없으면(`noData`) 게이트에서 막는다.
+- `*CutOutBarBefore`의 컷은 `F - 4박`이고 `[F/2, F-10ms]`로 제한한다. 다운비트 위치는 빌더에 전달되지 않아 스냅하지 않는다.
+- 컷 엔드 효과의 send는 컷 지점이 더 이르면 그 지점에서 끝난다(리버브 시작은 비율 유지, 에코는 `끝 - 0.02F` 이하).
+- `cutInFadeOut`의 `rising` 점수를 0.1에서 0.25로 올렸다. 새 모드가 생기며 이 모드가 한 번도 선택되지 않았다.
+- 선택기 반복 패널티 테스트의 "서로 다른 조합 3개 이상"을 "2개 이상, 볼륨이 한 번은 바뀜"으로 완화했다. 박자 동기 쌍에서 `overlap`과 `overlapCutOutBarBefore`가 번갈아 나오고, 필터·EQ는 짝 축 때문에 가까운 대안이 없어 그대로 남는다(패널티가 "한 축만 바꿨을 때" 기준이라서).
+- `GuildMixer.forcedAxesForTest`: 데모 렌더 전용 축 강제 장치. 프로덕션 경로는 null일 때 그대로다.

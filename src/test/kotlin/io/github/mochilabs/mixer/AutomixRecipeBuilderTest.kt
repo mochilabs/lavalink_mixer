@@ -71,6 +71,32 @@ class AutomixRecipeBuilderTest {
     }
 
     @Test
+    fun `the tape stop and the growing reverb keep the incoming track out until the effect is nearly over`() {
+        // Tape stop: the stop runs the last second (192,000..240,000); the incoming track drops in 75% of the way through.
+        val tape = build(axes(v = VolumeMode.FADE_IN_CUT_OUT, e = EqMode.NONE, x = EffectMode.TAPE_STOP), beat = null)
+        val tapeEntry = f - 48_000L + 36_000L
+        assertEquals(0f, tape.cutGainAt(TrackTarget.INCOMING, f / 2))
+        assertEquals(0f, tape.cutGainAt(TrackTarget.INCOMING, tapeEntry))
+        assertEquals(1f, tape.cutGainAt(TrackTarget.INCOMING, tapeEntry + CUT_RAMP_SAMPLES), 1e-4f)
+        assertEquals(1f, tape.cutGainAt(TrackTarget.OUTGOING, f / 2), "the outgoing track is not gated")
+        // Reverb that grows to the end: the incoming track enters at 80% of the window over 50 ms.
+        val reverb = build(axes(v = VolumeMode.SMOOTH_CROSSFADE, e = EqMode.NONE, x = EffectMode.REVERB_OUT_END))
+        val entry = (f * 0.8).toLong()
+        assertEquals(0f, reverb.cutGainAt(TrackTarget.INCOMING, entry - 1))
+        assertEquals(1f, reverb.cutGainAt(TrackTarget.INCOMING, entry + 2_400), 1e-4f)
+        // The incoming volume mode has already brought the track up by then, so it does not start from zero twice.
+        assertTrue(reverb.gainAt(TrackTarget.INCOMING, entry + 2_400, 0f) > 0.8f)
+        // Other effects and no effect leave the incoming track alone.
+        for (x in listOf(EffectMode.NONE, EffectMode.REVERB_OUT_CENTER, EffectMode.REVERB_CUT_END, EffectMode.ECHO_HALF_OUT_END)) {
+            val r = build(axes(v = VolumeMode.SMOOTH_CROSSFADE, x = x))
+            assertEquals(1f, r.cutGainAt(TrackTarget.INCOMING, 0L), x.wireName)
+        }
+        // A cut-in volume mode keeps its own, earlier cut-in; the later effect entry wins.
+        val both = build(axes(v = VolumeMode.CUT_IN_FADE_OUT, e = EqMode.NONE, x = EffectMode.REVERB_OUT_END))
+        assertEquals(0f, both.cutGainAt(TrackTarget.INCOMING, entry - 1))
+    }
+
+    @Test
     fun `every axis combination builds on windows too short for its gates`() {
         // The selector never picks these, but forced axes skip its gates; the builder must clamp, not throw.
         for (tiny in listOf(1L, 100L, 480L, 960L, 2_000L)) for (a in allAxes()) {

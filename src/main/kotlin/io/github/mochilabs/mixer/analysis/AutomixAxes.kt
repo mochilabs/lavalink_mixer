@@ -83,6 +83,9 @@ enum class EffectMode(
     /** The outgoing track slows and stops from the shared cut point to the end of the window; needs no tempo. */
     TAPE_STOP("tapeStop", EffectFamily.TAPE, isCutEnd = true);
 
+    /** The incoming track enters only near the end of the effect, so the effect is heard on its own first. */
+    val entersLate: Boolean get() = this == TAPE_STOP || this == REVERB_OUT_END
+
     /** Tempo-derived delay line (echo or delay), as opposed to the reverb. */
     val isTempoDelay: Boolean get() = beatFraction > 0.0
 }

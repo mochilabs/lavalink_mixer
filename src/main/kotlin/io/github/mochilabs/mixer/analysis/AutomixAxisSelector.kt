@@ -48,7 +48,7 @@ internal object AutomixAxisSelector {
     private const val REPEAT_PENALTY = 0.10f
     private const val DOUBLE_REPEAT_PENALTY = 0.25f
     private const val DENSITY_PENALTY = 0.15f
-    private const val TAPE_STOP_BONUS = 0.3f
+    private const val TAPE_STOP_BONUS = 0.35f
 
     /**
      * Spread of the per-pair hash added to every score. Combinations within this much of the best take
@@ -156,6 +156,9 @@ internal object AutomixAxisSelector {
         ) {
             return false
         }
+        // These effects keep the incoming track out until they are nearly over, so a bass swap earlier than that would
+        // leave the middle of the window without bass; with no swap the outgoing bass simply plays out under the effect.
+        if (a.effect.entersLate && a.eq != EqMode.NONE) return false
         // The riser is the effect slot's other occupant, and it would sound over the incoming track alone after a center cut.
         // Over two tracks held at full level the wideband riser masks the beats the overlap is there to line up.
         if (a.filter == FilterMode.NOISE_OUT_END &&

@@ -214,13 +214,22 @@ class AutomixAxisSelectorTest {
 
     @Test
     fun `the tape stop needs no tempo but only pairs with cutting volumes and an unthinned outgoing track`() {
-        fun ok(v: VolumeMode, fi: FilterMode, ctx: SelectorInputs) =
-            AutomixAxisSelector.eligible(ResolvedAxes(v, EqMode.CENTER_BASS_SWAP, fi, EffectMode.TAPE_STOP), ctx)
+        fun ok(v: VolumeMode, fi: FilterMode, ctx: SelectorInputs, eq: EqMode = EqMode.NONE) =
+            AutomixAxisSelector.eligible(ResolvedAxes(v, eq, fi, EffectMode.TAPE_STOP), ctx)
         val noBeat = inputs(fadeMs = 4000L, outGrid = null, inGrid = null)
         assertTrue(ok(VolumeMode.FADE_IN_CUT_OUT, FilterMode.NONE, noBeat), "no tempo needed")
         assertTrue(ok(VolumeMode.FADE_IN_CUT_OUT, FilterMode.LOWPASS_IN, noBeat))
         assertTrue(ok(VolumeMode.FADE_IN_CUT_OUT_BAR_BEFORE, FilterMode.NONE, inputs(fadeMs = 8000L)))
         assertFalse(ok(VolumeMode.FADE_IN_CUT_OUT, FilterMode.NONE, inputs(fadeMs = 2000L)), "window too short")
+        // The incoming track enters late, so an earlier bass swap would leave the middle of the window without bass.
+        for (eq in EqMode.entries) if (eq != EqMode.NONE) {
+            assertFalse(ok(VolumeMode.FADE_IN_CUT_OUT, FilterMode.NONE, noBeat, eq), "tapeStop with ${eq.wireName}")
+            assertFalse(
+                AutomixAxisSelector.eligible(ResolvedAxes(VolumeMode.SMOOTH_CROSSFADE, eq, FilterMode.NONE, EffectMode.REVERB_OUT_END), noBeat),
+                "reverbOutEnd with ${eq.wireName}",
+            )
+        }
+        assertTrue(AutomixAxisSelector.eligible(ResolvedAxes(VolumeMode.SMOOTH_CROSSFADE, EqMode.NONE, FilterMode.NONE, EffectMode.REVERB_OUT_END), noBeat))
         // The send point is before the fader, so a volume mode that fades the outgoing track early would let it jump back.
         for (v in listOf(VolumeMode.SMOOTH_CROSSFADE, VolumeMode.LINEAR_CROSSFADE, VolumeMode.FADE_IN_FAST_OUT, VolumeMode.CUT_IN_FADE_OUT, VolumeMode.OVERLAP)) {
             assertFalse(ok(v, FilterMode.NONE, inputs(fadeMs = 8000L)), v.wireName)

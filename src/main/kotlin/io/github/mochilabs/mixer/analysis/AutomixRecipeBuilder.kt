@@ -54,6 +54,11 @@ internal object AutomixRecipeBuilder {
     private const val NOISE_CUT_SAMPLES = 480
     private const val TAPE_STOP_SAMPLES = 48_000
     private const val TAPE_STOP_MAX_FRACTION = 0.4
+    private const val TAPE_STOP_MAX_SAMPLES = 72_000L
+    /** The incoming track drops in this far through the stop (the tape is then at a quarter of its speed). */
+    private const val TAPE_STOP_ENTRY = 0.75
+    private const val REVERB_OUT_END_ENTRY = 0.8
+    private const val REVERB_ENTRY_RAMP = 2_400
     private const val ECHO_MIN_DELAY = 4_800
     private const val ECHO_MAX_DELAY = 31_200
     private const val ECHO_FALLBACK_BEAT = 24_000.0
@@ -130,12 +135,32 @@ internal object AutomixRecipeBuilder {
         addEq(list, f, axes.eq, w, swapRamp)
         addFilter(list, f, axes.filter)
         val effect = addEffect(list, f, axes.effect, beatPeriodSamples, dryCut) ?: addNoise(list, f, axes.filter, beatPeriodSamples)
+        addLateEntry(list, f, axes.effect, dryCut)
         return base.copy(
             automations = list,
             fadeSamples = f,
             axes = axes,
             effect = effect,
         )
+    }
+
+    /**
+     * The effects that end the outgoing track (the tape stop, the reverb that grows to the end of the window) leave
+     * the incoming track out until the effect is nearly over, so the effect is heard on its own and the new track
+     * then drops in. The incoming track keeps playing silently until then (as with any cut-in), and it takes the
+     * level its volume mode has reached by that point. Where several cut-ins exist the latest one wins.
+     */
+    private fun addLateEntry(out: MutableList<ParamAutomation>, f: Long, effect: EffectMode, dryCut: Long?) {
+        val (at, ramp) = when (effect) {
+            EffectMode.TAPE_STOP -> {
+                val start = (dryCut ?: (f - tapeStopSamples(f))).coerceIn(0L, f - 1)
+                val length = min(f - start, TAPE_STOP_MAX_SAMPLES)
+                (start + (length * TAPE_STOP_ENTRY).roundToLong()) to CUT_RAMP_SAMPLES
+            }
+            EffectMode.REVERB_OUT_END -> (f * REVERB_OUT_END_ENTRY).roundToLong() to REVERB_ENTRY_RAMP
+            else -> return
+        }
+        out += ParamAutomation.CutIn(TrackTarget.INCOMING, at.coerceIn(0L, f - 1), ramp.coerceAtMost((f - at).toInt().coerceAtLeast(1)))
     }
 
     private fun swapPoint(f: Long, axes: ResolvedAxes, hint: Long?, beat: Double?, dryCut: Long?, swapRamp: Int): Long {
@@ -342,7 +367,7 @@ internal object AutomixRecipeBuilder {
      */
     private fun tapeStop(out: MutableList<ParamAutomation>, f: Long, dryCut: Long?): EffectParams {
         val start = (dryCut ?: (f - tapeStopSamples(f))).coerceIn(0L, f - 1)
-        val length = min(f - start, 72_000L).coerceAtLeast(1L)
+        val length = min(f - start, TAPE_STOP_MAX_SAMPLES).coerceAtLeast(1L)
         out += ParamAutomation.EffectSend(start, min(start + CUT_RAMP_SAMPLES, f), 0f, 1f, RampCurve.LINEAR)
         return EffectParams(EffectType.TAPE_STOP, length.toInt(), 0f, 0f, TapeStop.FADE_SAMPLES)
     }

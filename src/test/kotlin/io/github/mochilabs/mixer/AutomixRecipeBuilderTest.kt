@@ -33,6 +33,16 @@ class AutomixRecipeBuilderTest {
     ) = ResolvedAxes(v, e, fi, x)
 
     @Test
+    fun `every axis combination builds on windows too short for its gates`() {
+        // The selector never picks these, but forced axes skip its gates; the builder must clamp, not throw.
+        for (tiny in listOf(1L, 100L, 480L, 960L, 2_000L)) for (a in allAxes()) {
+            val r = AutomixRecipeBuilder.build(base, tiny, a, null, 24_000.0)
+            assertEquals(tiny, r.fadeSamples, a.describe())
+            for (s in listOf(0L, tiny / 2, tiny)) assertTrue(r.effectSendAt(s) in 0f..1f, "${a.describe()} f=$tiny s=$s")
+        }
+    }
+
+    @Test
     fun `every axis combination builds a bounded finite recipe`() {
         for (a in allAxes()) {
             val r = build(a)
@@ -68,7 +78,7 @@ class AutomixRecipeBuilderTest {
             }
             assertEquals(0f, r.effectSendAt(f), a.describe())
             assertEquals(0f, r.dryGainAt(f), a.describe())
-            assertEquals(a.effect == EffectMode.NONE, r.effect == null, a.describe())
+            assertEquals(a.effect == EffectMode.NONE && a.filter != FilterMode.NOISE_OUT_END, r.effect == null, a.describe())
         }
     }
 
@@ -217,6 +227,35 @@ class AutomixRecipeBuilderTest {
     }
 
     @Test
+    fun `highpass modes sweep the right track on a log scale and hold the end value`() {
+        val mid = f / 2
+        fun hz(r: TransitionRecipe, t: TrackTarget) = r.filterCutoffHz(t, mid)
+        val inOnly = build(axes(e = EqMode.NONE, fi = FilterMode.HIGHPASS_IN))
+        assertEquals(Math.sqrt(4_500.0 * 20.0).toFloat(), hz(inOnly, TrackTarget.INCOMING), 2f)
+        assertTrue(hz(inOnly, TrackTarget.OUTGOING).isNaN())
+        assertEquals(20f, inOnly.filterCutoffHz(TrackTarget.INCOMING, f + 5000L))
+        assertEquals(FilterType.HIGH_PASS, inOnly.filterTypeOf(TrackTarget.INCOMING))
+        val outOnly = build(axes(e = EqMode.NONE, fi = FilterMode.HIGHPASS_OUT))
+        assertEquals(Math.sqrt(20.0 * 4_500.0).toFloat(), hz(outOnly, TrackTarget.OUTGOING), 2f)
+        assertEquals(4_500f, outOnly.filterCutoffHz(TrackTarget.OUTGOING, f))
+        assertTrue(hz(outOnly, TrackTarget.INCOMING).isNaN())
+        val half = build(axes(e = EqMode.NONE, fi = FilterMode.HIGHPASS_HALF_OUT))
+        assertEquals(1_000f, half.filterCutoffHz(TrackTarget.OUTGOING, f))
+        assertEquals(FilterType.HIGH_PASS, half.filterTypeOf(TrackTarget.OUTGOING))
+        val both = build(axes(e = EqMode.NONE, fi = FilterMode.HIGHPASS_IN_HIGHPASS_OUT))
+        assertEquals(FilterType.HIGH_PASS, both.filterTypeOf(TrackTarget.OUTGOING))
+        assertEquals(FilterType.HIGH_PASS, both.filterTypeOf(TrackTarget.INCOMING))
+        val mixed = build(axes(e = EqMode.NONE, fi = FilterMode.HIGHPASS_IN_LOWPASS_OUT))
+        assertEquals(FilterType.LOW_PASS, mixed.filterTypeOf(TrackTarget.OUTGOING))
+        assertEquals(FilterType.HIGH_PASS, mixed.filterTypeOf(TrackTarget.INCOMING))
+        assertEquals(220f, mixed.filterCutoffHz(TrackTarget.OUTGOING, f))
+        assertEquals(20f, mixed.filterCutoffHz(TrackTarget.INCOMING, f))
+        // The bass of a high-passed track is gone once the cutoff passes about 100 Hz: later than a quarter of the window.
+        val gone = (0..100).first { hz(outOnly, TrackTarget.OUTGOING).let { _ -> outOnly.filterCutoffHz(TrackTarget.OUTGOING, f * it / 100) > 100f } }
+        assertTrue(gone in 25..35, "outgoing bass gone at $gone%")
+    }
+
+    @Test
     fun `reverb effects send from the outgoing track and bound the tail`() {
         val center = build(axes(x = EffectMode.REVERB_OUT_CENTER))
         assertEquals(0f, center.effectSendAt((f * 0.29).toLong()))
@@ -239,7 +278,7 @@ class AutomixRecipeBuilderTest {
     fun `echo is half a beat, clamped, with a bounded tail`() {
         val r = build(axes(x = EffectMode.ECHO_HALF_CUT_END), beat = 24_000.0)
         val p = assertNotNull(r.effect)
-        assertEquals(EffectType.ECHO_HALF, p.type)
+        assertEquals(EffectType.ECHO, p.type)
         assertEquals(12_000, p.delaySamples)
         assertEquals(0.45f, p.feedback)
         assertTrue(kotlin.math.abs(p.tailMaxSamples - Math.round(8.7 * 12_000).toInt()) <= 1)
@@ -255,6 +294,168 @@ class AutomixRecipeBuilderTest {
         val late = build(axes(x = EffectMode.ECHO_HALF_CUT_END), beat = 200.0)
         assertTrue(late.automations.filterIsInstance<ParamAutomation.EffectSend>().first().startSample >= Math.round(f * 0.86) - 1)
         assertEquals(0f, r.effectSendAt(f))
+    }
+
+    private fun cuts(r: TransitionRecipe) = r.automations.filterIsInstance<ParamAutomation.DryCut>()
+
+    @Test
+    fun `center cut cuts the outgoing track and gates the incoming one at the same sample`() {
+        // Bar = 96000, so 0.5F = 120000 snaps to one bar (0.4F), inside the allowed 0.35F..0.65F.
+        val r = build(axes(v = VolumeMode.CENTER_CUT, e = EqMode.START_BASS_SWAP))
+        val cut = cuts(r).single()
+        assertEquals(96_000L, cut.atSample)
+        assertEquals(cut.atSample, r.automations.filterIsInstance<ParamAutomation.CutIn>().single().atSample)
+        assertEquals(0f, r.cutGainAt(TrackTarget.INCOMING, cut.atSample - 1))
+        assertEquals(1f, r.dryGainAt(cut.atSample - 1))
+        assertEquals(0f, r.dryGainAt(cut.atSample + CUT_RAMP_SAMPLES))
+        // Without a grid the cut sits at mid-window.
+        assertEquals(f / 2, cuts(build(axes(v = VolumeMode.CENTER_CUT), beat = null)).single().atSample)
+    }
+
+    @Test
+    fun `linear crossfade is a straight line and fade in fast out loses the outgoing track by a quarter`() {
+        val lin = build(axes(v = VolumeMode.LINEAR_CROSSFADE))
+        assertEquals(0.75f, lin.gainAt(TrackTarget.OUTGOING, f / 4, 1f), 1e-4f)
+        assertEquals(0.5f, lin.gainAt(TrackTarget.INCOMING, f / 2, 0f), 1e-4f)
+        val fast = build(axes(v = VolumeMode.FADE_IN_FAST_OUT, e = EqMode.START_BASS_SWAP))
+        assertEquals(0f, fast.gainAt(TrackTarget.OUTGOING, f / 4, 1f), 1e-5f)
+        assertTrue(fast.gainAt(TrackTarget.INCOMING, f / 2, 0f) in 0.1f..0.9f)
+        assertEquals(1f, fast.gainAt(TrackTarget.INCOMING, f, 0f), 1e-5f)
+        // The incoming bass is in before the outgoing track is gone, even for a late hint.
+        val swapRamp = AutomixRecipeBuilder.swapRampSamples(f)
+        val late = build(axes(v = VolumeMode.FADE_IN_FAST_OUT, e = EqMode.START_BASS_SWAP), hint = (f * 0.2).toLong())
+        val inEnd = late.automations.filterIsInstance<ParamAutomation.EqBandRamp>()
+            .last { it.target == TrackTarget.INCOMING }.endSample
+        assertTrue(inEnd <= f / 4, "incoming bass in at $inEnd, outgoing gone at ${f / 4} (ramp $swapRamp)")
+    }
+
+    @Test
+    fun `bar cut modes cut one bar before the end and keep the outgoing track at full until then`() {
+        for (v in listOf(VolumeMode.FADE_IN_CUT_OUT_BAR_BEFORE, VolumeMode.OVERLAP_CUT_OUT_BAR_BEFORE)) {
+            val r = build(axes(v = v))
+            assertEquals(f - 96_000L, cuts(r).single().atSample, v.name)
+            assertEquals(1f, r.gainAt(TrackTarget.OUTGOING, f - 100_000L, 1f), 1e-5f)
+            assertEquals(1f, r.gainAt(TrackTarget.INCOMING, f, 0f), 1e-5f)
+        }
+        // Overlap: the incoming track is up by a quarter. Fade-in: it only arrives at the cut.
+        assertEquals(1f, build(axes(v = VolumeMode.OVERLAP_CUT_OUT_BAR_BEFORE)).gainAt(TrackTarget.INCOMING, f / 4, 0f), 1e-5f)
+        assertTrue(build(axes(v = VolumeMode.FADE_IN_CUT_OUT_BAR_BEFORE)).gainAt(TrackTarget.INCOMING, f / 4, 0f) < 0.95f)
+        // A bar longer than half the window never pulls the cut before mid-window.
+        assertEquals(f / 2, cuts(build(axes(v = VolumeMode.FADE_IN_CUT_OUT_BAR_BEFORE), beat = 100_000.0)).single().atSample)
+    }
+
+    @Test
+    fun `the earlier of a volume cut and an effect cut wins and the swap and send follow it`() {
+        val swapRamp = AutomixRecipeBuilder.swapRampSamples(f)
+        for (x in listOf(EffectMode.REVERB_CUT_END, EffectMode.ECHO_HALF_CUT_END)) {
+            val r = build(axes(v = VolumeMode.FADE_IN_CUT_OUT_BAR_BEFORE, x = x))
+            val cut = cuts(r).single().atSample
+            assertEquals(f - 96_000L, cut, x.name) // 0.6F is earlier than 0.85F / 0.88F
+            val sends = r.automations.filterIsInstance<ParamAutomation.EffectSend>()
+            assertTrue(sends.all { it.startSample <= cut }, "send starts after the cut: $x")
+            assertEquals(cut, sends.first().endSample, x.name)
+            val swap = r.automations.filterIsInstance<ParamAutomation.EqBandRamp>().first { it.target == TrackTarget.OUTGOING }
+            assertTrue(swap.startSample <= cut - swapRamp, "swap ${swap.startSample} cut $cut")
+        }
+        // The effect's own cut stays when it comes first (long bar, late cut).
+        val own = build(axes(v = VolumeMode.FADE_IN_CUT_OUT, x = EffectMode.REVERB_CUT_END))
+        assertEquals(Math.round(f * 0.85), cuts(own).single().atSample)
+    }
+
+    @Test
+    fun `every cutting volume mode keeps the swap one ramp before its cut`() {
+        val swapRamp = AutomixRecipeBuilder.swapRampSamples(f)
+        for (v in VolumeMode.entries.filter { it.cutsOutgoing }) {
+            for (e in listOf(EqMode.CENTER_BASS_SWAP, EqMode.END_BASS_SWAP, EqMode.START_BASS_SWAP)) {
+                for (hint in listOf(null, (f * 0.89).toLong())) {
+                    val r = build(axes(v = v, e = e), hint)
+                    val cut = cuts(r).single().atSample
+                    val w = r.automations.filterIsInstance<ParamAutomation.EqBandRamp>().first { it.target == TrackTarget.OUTGOING }.startSample
+                    assertTrue(w <= cut - swapRamp, "$v $e hint=$hint w=$w cut=$cut")
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `long bass cut and bass fade out only touch the outgoing low band`() {
+        val long = build(axes(e = EqMode.LONG_BASS_CUT))
+        assertEquals(1f, long.eqBandGainAt(TrackTarget.OUTGOING, EqBand.LOW, Math.round(f * 0.05)), 1e-5f)
+        assertTrue(long.eqBandGainAt(TrackTarget.OUTGOING, EqBand.LOW, Math.round(f * 0.15)) in 0.2f..0.9f)
+        assertEquals(0f, long.eqBandGainAt(TrackTarget.OUTGOING, EqBand.LOW, Math.round(f * 0.25)), 1e-5f)
+        assertEquals(0f, long.eqBandGainAt(TrackTarget.OUTGOING, EqBand.LOW, f), 1e-5f)
+        assertEquals(1f, long.eqBandGainAt(TrackTarget.INCOMING, EqBand.LOW, 0L))
+        val fade = build(axes(e = EqMode.BASS_FADE_OUT))
+        assertEquals(1f, fade.eqBandGainAt(TrackTarget.OUTGOING, EqBand.LOW, 0L), 1e-5f)
+        assertTrue(fade.eqBandGainAt(TrackTarget.OUTGOING, EqBand.LOW, f / 2) in 0.3f..0.9f)
+        assertEquals(0f, fade.eqBandGainAt(TrackTarget.OUTGOING, EqBand.LOW, f), 1e-5f)
+        assertEquals(1f, fade.eqBandGainAt(TrackTarget.INCOMING, EqBand.LOW, f / 2))
+    }
+
+    @Test
+    fun `eq none adds no band automation`() {
+        assertTrue(build(axes(e = EqMode.NONE)).automations.none { it is ParamAutomation.EqBandRamp })
+    }
+
+    @Test
+    fun `echo and delay modes size their delay from the beat and differ in feedback and loop filter`() {
+        val modes = listOf(
+            Triple(EffectMode.ECHO_HALF_CUT_END, 12_000, true), Triple(EffectMode.ECHO_HALF_OUT_END, 12_000, false),
+            Triple(EffectMode.ECHO_THREE_QUARTER_CUT_END, 18_000, true), Triple(EffectMode.ECHO_THREE_QUARTER_OUT_END, 18_000, false),
+            Triple(EffectMode.ECHO_ONE_CUT_END, 24_000, true), Triple(EffectMode.ECHO_ONE_OUT_END, 24_000, false),
+            Triple(EffectMode.DELAY_HALF_CUT_END, 12_000, true), Triple(EffectMode.DELAY_THREE_QUARTER_CUT_END, 18_000, true),
+        )
+        for ((x, delay, cutEnd) in modes) {
+            val r = build(axes(x = x), beat = 24_000.0)
+            val p = assertNotNull(r.effect, x.name)
+            assertEquals(EffectType.ECHO, p.type, x.name)
+            assertEquals(delay, p.delaySamples, x.name)
+            val isDelay = x.family == EffectFamily.DELAY
+            assertEquals(if (isDelay) 0.3f else 0.45f, p.feedback, x.name)
+            assertEquals(!isDelay, p.loopFilter, x.name)
+            assertTrue(p.tailMaxSamples in delay..4 * 48_000, "${x.name} tail ${p.tailMaxSamples}")
+            assertEquals(0f, r.effectSendAt(f), x.name)
+            val cuts = cuts(r)
+            if (cutEnd) {
+                assertEquals(Math.round(f * 0.88), cuts.single().atSample, x.name)
+                assertEquals(0.85f, r.effectSendAt(Math.round(f * 0.88)), 1e-3f, x.name)
+            } else {
+                assertTrue(cuts.isEmpty(), "${x.name} must not cut the dry signal")
+                assertTrue(r.effectSendAt(f - 1) > 0.7f, x.name)
+                assertEquals(0f, r.effectSendAt(Math.round(f * 0.5)), x.name)
+            }
+        }
+        // A slow tempo clamps one beat to 650 ms; a delay's tail is shorter than the echo's.
+        assertEquals(31_200, assertNotNull(build(axes(x = EffectMode.ECHO_ONE_OUT_END), beat = 80_000.0).effect).delaySamples)
+        val echoTail = assertNotNull(build(axes(x = EffectMode.ECHO_HALF_CUT_END)).effect).tailMaxSamples
+        val delayTail = assertNotNull(build(axes(x = EffectMode.DELAY_HALF_CUT_END)).effect).tailMaxSamples
+        assertTrue(delayTail < echoTail)
+    }
+
+    @Test
+    fun `noise out end high-passes the outgoing track and ramps a riser over the last bars`() {
+        // Beat 12000: two bars = 96000 fit before the end (start 0.6F), so the riser is two bars long.
+        val r = build(axes(e = EqMode.START_BASS_SWAP, fi = FilterMode.NOISE_OUT_END), beat = 12_000.0)
+        val p = assertNotNull(r.effect)
+        assertEquals(EffectType.NOISE, p.type)
+        assertEquals(FilterType.HIGH_PASS, r.filterTypeOf(TrackTarget.OUTGOING))
+        assertEquals(1_000f, r.filterCutoffHz(TrackTarget.OUTGOING, f))
+        assertTrue(r.filterCutoffHz(TrackTarget.INCOMING, f / 2).isNaN())
+        assertEquals(0f, r.effectSendAt(f - 96_000L - 1))
+        assertEquals(0.35f, r.effectSendAt(f - 48_000L - 240), 0.02f)
+        assertEquals(0.7f, r.effectSendAt(f - 480), 1e-3f)
+        assertTrue(r.effectSendAt(f - 100) < 0.2f, "dropped by the end")
+        assertEquals(0f, r.effectSendAt(f))
+        // Beat 24000: two bars (192000) would start before 0.4F, so one bar is used.
+        val one = build(axes(e = EqMode.START_BASS_SWAP, fi = FilterMode.NOISE_OUT_END), beat = 24_000.0)
+        assertEquals(0f, one.effectSendAt(f - 96_000L - 1))
+        assertTrue(one.effectSendAt(f - 90_000L) > 0f)
+        // A bar longer than the window falls back to the last 60%.
+        val long = build(axes(e = EqMode.START_BASS_SWAP, fi = FilterMode.NOISE_OUT_END), beat = 100_000.0)
+        assertEquals(0f, long.effectSendAt(f - Math.round(f * 0.6) - 1))
+        assertTrue(long.effectSendAt(f - Math.round(f * 0.6) + 10_000) > 0f)
+        // No effect axis, so no echo or reverb tail either.
+        assertTrue(r.automations.none { it is ParamAutomation.DryCut })
     }
 
     @Test

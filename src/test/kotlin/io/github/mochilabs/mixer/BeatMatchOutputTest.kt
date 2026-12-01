@@ -59,6 +59,13 @@ class BeatMatchOutputTest {
         }
         // Known source grids keep this test independent of the BPM estimator.
         val mixer = GuildMixer(900L + fadeBeats, manager, config, Executor { })
+        // These tests measure click onsets, so the axes stay fixed: a mode that fades the outgoing highs
+        // (threeBandFade) or adds wideband noise would hide the clicks, whatever the selector prefers.
+        mixer.forcedAxesForTest = if (fadeBeats >= 8) {
+            ResolvedAxes(VolumeMode.OVERLAP, EqMode.CENTER_BASS_SWAP, FilterMode.NONE, EffectMode.NONE)
+        } else {
+            ResolvedAxes(VolumeMode.SMOOTH_CROSSFADE, EqMode.QUICK_BASS_CUT, FilterMode.NONE, EffectMode.NONE)
+        }
         val player = manager.createPlayer()
         val logs = TransitionLogCapture(mixer.guildId)
         try {

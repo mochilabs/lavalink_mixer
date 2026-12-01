@@ -808,6 +808,9 @@ class GuildMixer(
     fun noteChunk(peak: Float, samples: Int, thresholdAmp: Float) =
         tailCutter.note(peak, samples, thresholdAmp, chainPos.get())
 
+    /** Test only: when set, automix uses these axes instead of the selector (demo renders). */
+    @Volatile internal var forcedAxesForTest: ResolvedAxes? = null
+
     /** Test seam: bypass ramps and pin gains. */
     internal fun gainsForTest(main: Float, sub: Float) {
         deck.mainGain.setNow(main)
@@ -1185,7 +1188,10 @@ class GuildMixer(
                 val ctx = SelectorInputs(fadeMs, base.strategy, outGrid, inGrid, outFeatures, inFeatures)
                 val seed = 31 * (outId?.hashCode() ?: 0) + (inId?.hashCode() ?: 0)
                 val history = TransitionMemory.global.historyAxes(guildId)
-                val selection = if (incomingTrack != null) {
+                val forced = forcedAxesForTest
+                val selection = if (forced != null) {
+                    AutomixAxisSelector.Selection(forced, 0f, "forced")
+                } else if (incomingTrack != null) {
                     axisCache.getOrSelectLocked(AxisSelectionCache.Key(outgoingTrack, incomingTrack, protocol.advanceSeq.get()), ctx, history, seed)
                 } else {
                     AutomixAxisSelector.select(ctx, history, seed)

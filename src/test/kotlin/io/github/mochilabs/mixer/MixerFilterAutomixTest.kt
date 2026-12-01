@@ -96,6 +96,49 @@ class MixerFilterAutomixTest {
     }
 
     @Test
+    fun `the new volume, eq, filter, effect and noise modes render without steps or overs and never leave a hole`() {
+        val cases = listOf(
+            axes(v = VolumeMode.CENTER_CUT, e = EqMode.START_BASS_SWAP),
+            axes(v = VolumeMode.LINEAR_CROSSFADE, e = EqMode.NONE),
+            axes(v = VolumeMode.FADE_IN_FAST_OUT, e = EqMode.START_BASS_SWAP),
+            axes(v = VolumeMode.FADE_IN_CUT_OUT_BAR_BEFORE, e = EqMode.LONG_BASS_CUT),
+            axes(v = VolumeMode.OVERLAP_CUT_OUT_BAR_BEFORE, e = EqMode.BASS_FADE_OUT),
+            axes(v = VolumeMode.FADE_IN_CUT_OUT_BAR_BEFORE, e = EqMode.CENTER_BASS_SWAP, x = EffectMode.REVERB_CUT_END),
+            axes(e = EqMode.NONE, f = FilterMode.HIGHPASS_IN),
+            axes(e = EqMode.START_BASS_SWAP, f = FilterMode.HIGHPASS_OUT),
+            axes(e = EqMode.START_BASS_SWAP, f = FilterMode.HIGHPASS_HALF_OUT),
+            axes(e = EqMode.BASS_FADE_OUT, f = FilterMode.HIGHPASS_IN_HIGHPASS_OUT),
+            axes(e = EqMode.END_BASS_SWAP, f = FilterMode.HIGHPASS_IN_LOWPASS_OUT),
+            axes(x = EffectMode.ECHO_THREE_QUARTER_OUT_END),
+            axes(x = EffectMode.ECHO_ONE_CUT_END),
+            axes(x = EffectMode.DELAY_HALF_CUT_END),
+            axes(x = EffectMode.ECHO_HALF_OUT_END),
+            axes(e = EqMode.START_BASS_SWAP, f = FilterMode.NOISE_OUT_END),
+        )
+        for ((i, a) in cases.withIndex()) {
+            val m = mixer(9310L + i)
+            m.effectBus.ensureAllocated()
+            m.setActiveRecipeForTest(recipe(a), startSample = 0L, endSample = total)
+            val filter = MixerFilter(m, null)
+            val chunks = (fade / chunk).toInt()
+            val out = render(
+                m, filter, chunks,
+                main = { k -> arrayOf(tone(110.0, 0.3f, chunk, k * chunk), tone(110.0, 0.3f, chunk, k * chunk)) },
+                sub = { k -> arrayOf(tone(165.0, 0.3f, chunk, k * chunk), tone(165.0, 0.3f, chunk, k * chunk)) },
+            )
+            var worst = 0f
+            // The noise riser is broadband by design, so its jumps are not steps: look before it starts.
+            val checked = if (a.filter == FilterMode.NOISE_OUT_END) out.left.size / 2 else out.left.size
+            for (j in 1 until checked) worst = maxOf(worst, abs(out.left[j] - out.left[j - 1]))
+            // 110/165 Hz tones slew about 0.014/sample; a cut ramped over 480 samples adds little. A step is ~0.3.
+            assertTrue(worst < 0.1f, "${a.describe()} largest jump $worst")
+            assertTrue(out.left.all { it.isFinite() && abs(it) <= 1f }, a.describe())
+            // The end of the window belongs to the incoming track, so it is loud there.
+            assertTrue(rmsDb(out.left, out.left.size - 20_000, out.left.size - 5_000) > -20.0, "${a.describe()} silent at the end")
+        }
+    }
+
+    @Test
     fun `three band fade keeps the summed level within 1_5 dB`() {
         val m = mixer(9301L)
         val r = recipe(axes(e = EqMode.THREE_BAND_FADE))

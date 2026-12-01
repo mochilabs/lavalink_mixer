@@ -159,12 +159,16 @@ The planner below decides the window, whether the tracks can be tempo-synced, an
 
 | Axis | Modes (wire values) |
 | --- | --- |
-| Volume | `smoothCrossfade`, `overlap`, `fadeInFadeOut`, `cutInFadeOut`, `fadeInCutOut` |
-| EQ | `centerBassSwap`, `endBassSwap`, `startBassSwap`, `threeBandFade`, `quickBassCut` |
-| Filter | `none`, `lowpassOut`, `lowpassIn`, `lowpassInLowpassOut`, `lowpassInHighpassOut` |
-| Effect | `none`, `reverbOutCenter`, `reverbCutEnd`, `reverbOutEnd`, `echoHalfCutEnd` |
+| Volume | `smoothCrossfade`, `overlap`, `fadeInFadeOut`, `cutInFadeOut`, `fadeInCutOut`, `centerCut`, `linearCrossfade`, `fadeInFastOut`, `fadeInCutOutBarBefore`, `overlapCutOutBarBefore` |
+| EQ | `centerBassSwap`, `endBassSwap`, `startBassSwap`, `threeBandFade`, `quickBassCut`, `none`, `longBassCut`, `bassFadeOut` |
+| Filter | `none`, `lowpassOut`, `lowpassIn`, `lowpassInLowpassOut`, `lowpassInHighpassOut`, `highpassIn`, `highpassOut`, `highpassHalfOut`, `highpassInHighpassOut`, `highpassInLowpassOut`, `noiseOutEnd` |
+| Effect | `none`, `reverbOutCenter`, `reverbCutEnd`, `reverbOutEnd`, `echoHalfCutEnd`, `echoHalfOutEnd`, `echoThreeQuarterCutEnd`, `echoThreeQuarterOutEnd`, `echoOneCutEnd`, `echoOneOutEnd`, `delayHalfCutEnd`, `delayThreeQuarterCutEnd` |
 
-Longer windows unlock more modes (EQ modes need 2.5 s, three-band fades and dual sweeps 3.5 s, and a window under 2.5 s only gets `quickBassCut`). Some combinations are never chosen, for example a cut-end effect with the `overlap` volume mode, or `threeBandFade` with a low-pass on the incoming track. Each axis remembers the last few picks in the guild, so a repeat is penalized only when a nearly-as-good alternative exists. The choice is fixed once per track pair, so the poll loop cannot reshuffle it. `DOWNBEAT_CUT` keeps its 10 ms bar-line cut and reports `fadeInCutOut` / `quickBassCut` / `none` / `none`.
+Longer windows unlock more modes (every EQ mode except `quickBassCut` needs 2.5 s, three-band fades and dual sweeps 3.5 s, and a window under 2.5 s only gets `quickBassCut`). `centerCut`, `fadeInCutOutBarBefore`, and `overlapCutOutBarBefore` cut the outgoing track once (mid-window, or one bar before the end); when a cut-end effect also asks for a cut, the earlier one wins. Some combinations are never chosen, for example a cut-end effect with the `overlap` volume mode, `centerCut` with any effect, `threeBandFade` with a low-pass on the incoming track, or a high-passed incoming track with an EQ that removes the outgoing bass early (its own bass only arrives in the last third). Each axis remembers the last few picks in the guild, so a repeat is penalized only when a nearly-as-good alternative exists. The choice is fixed once per track pair, so the poll loop cannot reshuffle it. `DOWNBEAT_CUT` keeps its 10 ms bar-line cut and reports `fadeInCutOut` / `quickBassCut` / `none` / `none`.
+
+`noiseOutEnd` high-passes the outgoing track (20 Hz up to about 1 kHz) and adds a white-noise riser over the last two bars (one bar, or the last 60% of the window, when two do not fit) that brightens as it grows and cuts off at the end of the window. It needs a trusted tempo and a window of 3.5 s or more, is picked when an unsynced pair ends abruptly, and is never combined with another effect or `centerCut`.
+
+Echo and delay modes set their repeat time from the outgoing beat (a half, three quarters, or one beat; `delay*` modes use less feedback and no filter in the loop, so the repeats stay bright). They need a trusted tempo and an unsynced pair, and the three-quarter and one-beat modes only run when the delay stays under 650 ms (a one-beat echo needs about 92 bpm or more). `*CutEnd` modes cut the outgoing track near the end and let the repeats carry on; `*OutEnd` modes keep the send rising to the end. The same family is not picked twice in a row when a nearly-as-good alternative exists.
 
 Reverb and echo tails keep ringing across the handoff to the incoming track and stop when the track changes, playback stops, or the overlap aborts. The `overlapStart` event and the Lavalink log line for each crossfade name the chosen axes and the inputs behind them.
 

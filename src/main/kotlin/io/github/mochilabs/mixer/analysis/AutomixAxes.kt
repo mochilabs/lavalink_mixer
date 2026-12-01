@@ -4,12 +4,20 @@ package io.github.mochilabs.mixer
  * The four independent axes an automix transition combines. [wireName] is the
  * spelling used in events and state.
  */
-enum class VolumeMode(val wireName: String) {
+enum class VolumeMode(val wireName: String, val cutsOutgoing: Boolean = false) {
     SMOOTH_CROSSFADE("smoothCrossfade"),
     OVERLAP("overlap"),
     FADE_IN_FADE_OUT("fadeInFadeOut"),
     CUT_IN_FADE_OUT("cutInFadeOut"),
-    FADE_IN_CUT_OUT("fadeInCutOut"),
+    FADE_IN_CUT_OUT("fadeInCutOut", cutsOutgoing = true),
+    CENTER_CUT("centerCut", cutsOutgoing = true),
+    LINEAR_CROSSFADE("linearCrossfade"),
+    FADE_IN_FAST_OUT("fadeInFastOut"),
+    FADE_IN_CUT_OUT_BAR_BEFORE("fadeInCutOutBarBefore", cutsOutgoing = true),
+    OVERLAP_CUT_OUT_BAR_BEFORE("overlapCutOutBarBefore", cutsOutgoing = true);
+
+    /** Both tracks play at full level for most of the window, so unfiltered bass would pile up. */
+    val isOverlapping: Boolean get() = this == OVERLAP || this == OVERLAP_CUT_OUT_BAR_BEFORE
 }
 
 enum class EqMode(val wireName: String) {
@@ -18,6 +26,9 @@ enum class EqMode(val wireName: String) {
     START_BASS_SWAP("startBassSwap"),
     THREE_BAND_FADE("threeBandFade"),
     QUICK_BASS_CUT("quickBassCut"),
+    NONE("none"),
+    LONG_BASS_CUT("longBassCut"),
+    BASS_FADE_OUT("bassFadeOut"),
 }
 
 enum class FilterMode(val wireName: String) {
@@ -26,17 +37,52 @@ enum class FilterMode(val wireName: String) {
     LOWPASS_IN("lowpassIn"),
     LOWPASS_IN_LOWPASS_OUT("lowpassInLowpassOut"),
     LOWPASS_IN_HIGHPASS_OUT("lowpassInHighpassOut"),
+    HIGHPASS_IN("highpassIn"),
+    HIGHPASS_OUT("highpassOut"),
+    HIGHPASS_HALF_OUT("highpassHalfOut"),
+    HIGHPASS_IN_HIGHPASS_OUT("highpassInHighpassOut"),
+    HIGHPASS_IN_LOWPASS_OUT("highpassInLowpassOut"),
+    NOISE_OUT_END("noiseOutEnd");
+
+    /** The incoming track starts high-passed, so its bass only arrives late in the window. */
+    val highpassesIncoming: Boolean
+        get() = this == HIGHPASS_IN || this == HIGHPASS_IN_HIGHPASS_OUT || this == HIGHPASS_IN_LOWPASS_OUT
+
+    /** The outgoing track is high-passed upward (the noise riser high-passes it too), so its bass leaves early. */
+    val highpassesOutgoing: Boolean
+        get() = this == HIGHPASS_OUT || this == HIGHPASS_HALF_OUT || this == HIGHPASS_IN_HIGHPASS_OUT || this == NOISE_OUT_END
 }
 
-enum class EffectMode(val wireName: String) {
-    NONE("none"),
-    REVERB_OUT_CENTER("reverbOutCenter"),
-    REVERB_CUT_END("reverbCutEnd"),
-    REVERB_OUT_END("reverbOutEnd"),
-    ECHO_HALF_CUT_END("echoHalfCutEnd");
+/** The kind of processor an effect mode runs; the selector avoids two of the same kind in a row. */
+enum class EffectFamily { REVERB, ECHO, DELAY }
 
-    /** True when the dry signal is cut near the end and only the wet tail remains. */
-    val isCutEnd: Boolean get() = this == REVERB_CUT_END || this == ECHO_HALF_CUT_END
+/**
+ * [isCutEnd]: the dry signal is cut near the end and only the wet tail remains.
+ * [isOutEnd]: the send keeps rising to the end of the window and the tail rings over the incoming track.
+ * [beatFraction]: delay time as a fraction of the outgoing beat (echo and delay modes only).
+ */
+enum class EffectMode(
+    val wireName: String,
+    val family: EffectFamily? = null,
+    val isCutEnd: Boolean = false,
+    val isOutEnd: Boolean = false,
+    val beatFraction: Double = 0.0,
+) {
+    NONE("none"),
+    REVERB_OUT_CENTER("reverbOutCenter", EffectFamily.REVERB),
+    REVERB_CUT_END("reverbCutEnd", EffectFamily.REVERB, isCutEnd = true),
+    REVERB_OUT_END("reverbOutEnd", EffectFamily.REVERB, isOutEnd = true),
+    ECHO_HALF_CUT_END("echoHalfCutEnd", EffectFamily.ECHO, isCutEnd = true, beatFraction = 0.5),
+    ECHO_HALF_OUT_END("echoHalfOutEnd", EffectFamily.ECHO, isOutEnd = true, beatFraction = 0.5),
+    ECHO_THREE_QUARTER_CUT_END("echoThreeQuarterCutEnd", EffectFamily.ECHO, isCutEnd = true, beatFraction = 0.75),
+    ECHO_THREE_QUARTER_OUT_END("echoThreeQuarterOutEnd", EffectFamily.ECHO, isOutEnd = true, beatFraction = 0.75),
+    ECHO_ONE_CUT_END("echoOneCutEnd", EffectFamily.ECHO, isCutEnd = true, beatFraction = 1.0),
+    ECHO_ONE_OUT_END("echoOneOutEnd", EffectFamily.ECHO, isOutEnd = true, beatFraction = 1.0),
+    DELAY_HALF_CUT_END("delayHalfCutEnd", EffectFamily.DELAY, isCutEnd = true, beatFraction = 0.5),
+    DELAY_THREE_QUARTER_CUT_END("delayThreeQuarterCutEnd", EffectFamily.DELAY, isCutEnd = true, beatFraction = 0.75);
+
+    /** Tempo-derived delay line (echo or delay), as opposed to the reverb. */
+    val isTempoDelay: Boolean get() = beatFraction > 0.0
 }
 
 /** One concrete choice per axis. */
@@ -52,7 +98,7 @@ data class ResolvedAxes(
 
 enum class EqBand { LOW, MID, HIGH }
 
-enum class EffectType { REVERB, ECHO_HALF }
+enum class EffectType { REVERB, ECHO, NOISE }
 
 /**
  * Immutable effect settings carried by a recipe. The audio thread configures
@@ -65,4 +111,6 @@ data class EffectParams(
     val feedback: Float,
     val rt60Sec: Float,
     val tailMaxSamples: Int,
+    /** False drops the 220 Hz / 4.2 kHz filters in the feedback loop, so repeats keep the full band (delay). */
+    val loopFilter: Boolean = true,
 )

@@ -51,6 +51,20 @@ class PcmBiquadFilter {
         a2 = ((1.0 - alpha) / a0).toFloat()
     }
 
+    /** Second-order band-pass with 0 dB gain at [centerHz]; [q] sets the width (center over bandwidth). */
+    fun setBandPass(sampleRate: Int, centerHz: Float, q: Double = 1.0) {
+        val omega = 2.0 * Math.PI * centerHz.toDouble() / sampleRate.toDouble()
+        val cosW = cos(omega)
+        val alpha = sin(omega) / (2.0 * q)
+
+        val a0 = 1.0 + alpha
+        b0 = (alpha / a0).toFloat()
+        b1 = 0.0f
+        b2 = (-alpha / a0).toFloat()
+        a1 = ((-2.0 * cosW) / a0).toFloat()
+        a2 = ((1.0 - alpha) / a0).toFloat()
+    }
+
     /** Second-order all-pass (unity magnitude, 180 degree phase shift at [cutoffHz]). */
     fun setAllPass(sampleRate: Int, cutoffHz: Float, q: Double = BUTTERWORTH_Q) {
         val omega = 2.0 * Math.PI * cutoffHz.toDouble() / sampleRate.toDouble()

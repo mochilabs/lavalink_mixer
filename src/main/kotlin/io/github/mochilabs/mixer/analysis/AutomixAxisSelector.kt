@@ -22,6 +22,15 @@ internal data class SelectorInputs(
     val beatSure: Boolean = (outGrid?.bpmConfidence ?: 0f) >= 0.5f
     val noData: Boolean = outGrid == null && inGrid == null && outFeat == null && inFeat == null
     val beatMs: Double = outGrid?.periodMs ?: 0.0
+
+    /**
+     * True when [other] describes the same situation as far as the choice goes: the same flags, not the
+     * same numbers. The window length is left out on purpose (each poll replans it); a change in what
+     * analysis knows, such as the tail grid landing after the first poll, is not.
+     */
+    fun sameSituation(other: SelectorInputs): Boolean =
+        sync == other.sync && clash == other.clash && rising == other.rising && falling == other.falling &&
+            hardEnd == other.hardEnd && beatSure == other.beatSure && noData == other.noData
 }
 
 internal object AutomixAxisSelector {
@@ -31,11 +40,20 @@ internal object AutomixAxisSelector {
     const val LONG_GATE_MS = 3500L
     const val MID_GATE_MS = 2500L
 
+    /** Longest tempo-derived delay the echo line holds; matches the builder's 31,200 samples. */
+    private const val MAX_DELAY_MS = 650.0
+
     /** Memory penalty only counts when the best alternative on that axis is this close. */
     private const val MEMORY_CLOSE = 0.15f
     private const val REPEAT_PENALTY = 0.10f
     private const val DOUBLE_REPEAT_PENALTY = 0.25f
     private const val DENSITY_PENALTY = 0.15f
+
+    /**
+     * Spread of the per-pair hash added to every score. Combinations within this much of the best take
+     * turns across track pairs, so one situation does not always produce the same transition.
+     */
+    private const val JITTER = 0.08f
 
     private val V = VolumeMode.entries
     private val E = EqMode.entries
@@ -50,28 +68,47 @@ internal object AutomixAxisSelector {
         VolumeMode.FADE_IN_FADE_OUT -> c.fadeMs >= MID_GATE_MS && (c.clash || !c.sync)
         VolumeMode.CUT_IN_FADE_OUT -> !c.noData && c.fadeMs >= MID_GATE_MS
         VolumeMode.FADE_IN_CUT_OUT -> c.hardEnd || x.isCutEnd
+        VolumeMode.CENTER_CUT -> !c.noData && c.fadeMs >= MID_GATE_MS
+        VolumeMode.LINEAR_CROSSFADE -> true
+        VolumeMode.FADE_IN_FAST_OUT -> c.fadeMs >= MID_GATE_MS
+        VolumeMode.FADE_IN_CUT_OUT_BAR_BEFORE -> c.beatSure && c.fadeMs.toDouble() >= 2.0 * barMs(c)
+        VolumeMode.OVERLAP_CUT_OUT_BAR_BEFORE -> c.sync && !c.clash && c.beatSure &&
+            c.fadeMs >= LONG_GATE_MS && c.fadeMs.toDouble() >= 2.0 * barMs(c)
     }
 
+    private fun barMs(c: SelectorInputs): Double = 4.0 * c.beatMs
+
     private fun eqOk(e: EqMode, c: SelectorInputs, v: VolumeMode): Boolean = when (e) {
-        EqMode.CENTER_BASS_SWAP -> c.fadeMs >= MID_GATE_MS
-        EqMode.END_BASS_SWAP, EqMode.START_BASS_SWAP -> c.fadeMs >= MID_GATE_MS && v != VolumeMode.FADE_IN_FADE_OUT
+        // The swap must land while the outgoing track is still audible, so the early-exit volumes rule out the late swaps.
+        EqMode.CENTER_BASS_SWAP -> c.fadeMs >= MID_GATE_MS && v != VolumeMode.FADE_IN_FAST_OUT
+        EqMode.END_BASS_SWAP -> c.fadeMs >= MID_GATE_MS && v != VolumeMode.FADE_IN_FADE_OUT &&
+            v != VolumeMode.FADE_IN_FAST_OUT && v != VolumeMode.CENTER_CUT
+        EqMode.START_BASS_SWAP -> c.fadeMs >= MID_GATE_MS && v != VolumeMode.FADE_IN_FADE_OUT
         EqMode.THREE_BAND_FADE -> c.fadeMs >= LONG_GATE_MS && !c.clash &&
             (v == VolumeMode.SMOOTH_CROSSFADE || v == VolumeMode.OVERLAP)
         EqMode.QUICK_BASS_CUT -> true
+        // Two full-range tracks held together for most of the window would pile up bass.
+        EqMode.NONE -> c.fadeMs >= MID_GATE_MS && !v.isOverlapping
+        EqMode.LONG_BASS_CUT, EqMode.BASS_FADE_OUT -> c.fadeMs >= MID_GATE_MS
     }
 
     private fun filterOk(f: FilterMode, c: SelectorInputs): Boolean = when (f) {
         FilterMode.NONE -> true
         FilterMode.LOWPASS_OUT, FilterMode.LOWPASS_IN -> c.fadeMs >= MID_GATE_MS
         FilterMode.LOWPASS_IN_LOWPASS_OUT, FilterMode.LOWPASS_IN_HIGHPASS_OUT -> c.fadeMs >= LONG_GATE_MS
+        FilterMode.HIGHPASS_IN, FilterMode.HIGHPASS_OUT, FilterMode.HIGHPASS_HALF_OUT -> c.fadeMs >= MID_GATE_MS
+        FilterMode.HIGHPASS_IN_HIGHPASS_OUT, FilterMode.HIGHPASS_IN_LOWPASS_OUT -> c.fadeMs >= LONG_GATE_MS
+        FilterMode.NOISE_OUT_END -> c.beatSure && c.fadeMs >= LONG_GATE_MS
     }
 
     private fun effectOk(x: EffectMode, c: SelectorInputs): Boolean = when (x) {
         EffectMode.NONE -> true
         EffectMode.REVERB_OUT_CENTER, EffectMode.REVERB_OUT_END -> c.fadeMs >= MID_GATE_MS
         EffectMode.REVERB_CUT_END -> c.fadeMs >= MID_GATE_MS && !c.sync
-        EffectMode.ECHO_HALF_CUT_END -> c.beatSure && !c.sync &&
-            c.fadeMs.toDouble() >= 2.0 * c.beatMs + 500.0
+        // Echo and delay: a sure beat, no tempo sync, and room for two beats. Longer delays than a half beat must
+        // also fit the 650 ms line, or the builder would clamp them off the beat grid (one beat needs about 92 bpm).
+        else -> c.beatSure && !c.sync && c.fadeMs.toDouble() >= 2.0 * c.beatMs + 500.0 &&
+            (x.beatFraction <= 0.5 || c.beatMs * x.beatFraction <= MAX_DELAY_MS)
     }
 
     private fun isLowpassIn(f: FilterMode) =
@@ -84,11 +121,37 @@ internal object AutomixAxisSelector {
             if (a.volume == VolumeMode.FADE_IN_FADE_OUT) return false
         }
         if (a.volume == VolumeMode.FADE_IN_FADE_OUT &&
-            (a.effect == EffectMode.REVERB_OUT_END || a.effect == EffectMode.REVERB_OUT_CENTER)
+            (a.effect.isOutEnd || a.effect == EffectMode.REVERB_OUT_CENTER)
         ) {
             return false
         }
         if (a.eq == EqMode.THREE_BAND_FADE && isLowpassIn(a.filter)) return false
+        // A high-passed incoming track brings its bass in only after about two thirds of the window, so the
+        // outgoing bass must still be there then. A high-passed outgoing track loses its bass by 0.3F to 0.4F,
+        // so the incoming bass must already be in. Anything else leaves the middle of the window without bass.
+        if (a.filter.highpassesIncoming) {
+            if (a.eq != EqMode.END_BASS_SWAP && a.eq != EqMode.NONE && a.eq != EqMode.BASS_FADE_OUT) return false
+            if (a.volume == VolumeMode.CENTER_CUT || a.volume == VolumeMode.FADE_IN_FAST_OUT ||
+                a.volume == VolumeMode.FADE_IN_FADE_OUT
+            ) {
+                return false
+            }
+        }
+        if (a.filter.highpassesOutgoing && a.eq in setOf(
+                EqMode.CENTER_BASS_SWAP, EqMode.END_BASS_SWAP, EqMode.THREE_BAND_FADE,
+            )
+        ) {
+            return false
+        }
+        // The riser is the effect slot's other occupant, and it would sound over the incoming track alone after a center cut.
+        // Over two tracks held at full level the wideband riser masks the beats the overlap is there to line up.
+        if (a.filter == FilterMode.NOISE_OUT_END &&
+            (a.effect != EffectMode.NONE || a.volume == VolumeMode.CENTER_CUT || a.volume.isOverlapping)
+        ) {
+            return false
+        }
+        // The outgoing track is cut at mid-window, so there is no dry left for an effect to follow.
+        if (a.volume == VolumeMode.CENTER_CUT && a.effect != EffectMode.NONE) return false
         return true
     }
 
@@ -111,14 +174,25 @@ internal object AutomixAxisSelector {
         if (c.clash && v == VolumeMode.FADE_IN_FADE_OUT) s += 0.3f
         if (c.hardEnd && v == VolumeMode.FADE_IN_CUT_OUT) s += 0.3f
         if (c.noData && v == VolumeMode.SMOOTH_CROSSFADE) s += 0.3f
-        if (c.rising && v == VolumeMode.CUT_IN_FADE_OUT) s += 0.1f
+        if (c.rising && v == VolumeMode.CUT_IN_FADE_OUT) s += 0.25f
+        if (c.clash && v == VolumeMode.CENTER_CUT) s += 0.25f
+        if (c.sync && !c.noData && v == VolumeMode.LINEAR_CROSSFADE) s += 0.2f
+        if (c.falling && v == VolumeMode.FADE_IN_FAST_OUT) s += 0.25f
+        if (c.clash && v == VolumeMode.FADE_IN_FAST_OUT) s += 0.1f
+        if (c.hardEnd && v == VolumeMode.FADE_IN_CUT_OUT_BAR_BEFORE) s += 0.25f
+        if (!c.sync && c.beatSure && v == VolumeMode.FADE_IN_CUT_OUT_BAR_BEFORE) s += 0.15f
+        if (c.sync && v == VolumeMode.OVERLAP_CUT_OUT_BAR_BEFORE) s += 0.25f
         return s
     }
 
-    private fun eScore(e: EqMode, c: SelectorInputs): Float {
+    private fun eScore(e: EqMode, v: VolumeMode, c: SelectorInputs): Float {
         var s = 0f
+        // A hard cut hides a bass clash by itself, so there is nothing for the EQ to do.
+        if (e == EqMode.NONE && v.cutsOutgoing) s += 0.3f
+        if (c.clash && e == EqMode.LONG_BASS_CUT) s += 0.2f
+        if (c.falling && e == EqMode.BASS_FADE_OUT) s += 0.2f
         if (e == EqMode.CENTER_BASS_SWAP) s += 0.2f
-        if (c.sync && e == EqMode.THREE_BAND_FADE) s += 0.3f
+        if (c.sync && e == EqMode.THREE_BAND_FADE) s += 0.4f
         if (c.sync && e == EqMode.CENTER_BASS_SWAP) s += 0.2f
         if (c.rising && e == EqMode.START_BASS_SWAP) s += 0.2f
         if (c.falling && e == EqMode.END_BASS_SWAP) s += 0.2f
@@ -134,9 +208,22 @@ internal object AutomixAxisSelector {
         if (c.rising && f == FilterMode.LOWPASS_IN) s += 0.25f
         if (c.rising && f == FilterMode.LOWPASS_IN_HIGHPASS_OUT) s += 0.3f
         if (c.falling && f == FilterMode.LOWPASS_OUT) s += 0.25f
-        if (c.noData && f == FilterMode.NONE) s += 0.1f
+        // Without any analysis there is still a safe sweep that needs no tempo, key, or energy.
+        if (c.noData && f == FilterMode.LOWPASS_OUT) s += 0.2f
+        // The riser occupies the effect slot, so it competes with the effect bonuses as well as the sweeps.
+        if (c.beatSure && f == FilterMode.NOISE_OUT_END) s += 0.2f
+        if (!c.sync && c.beatSure && c.hardEnd && f == FilterMode.NOISE_OUT_END) s += 0.2f
+        if (c.rising && f == FilterMode.HIGHPASS_IN) s += 0.25f
+        if (c.falling && f == FilterMode.HIGHPASS_OUT) s += 0.25f
+        if (c.falling && f == FilterMode.HIGHPASS_HALF_OUT) s += 0.2f
+        if (!c.sync && !c.beatSure && !c.noData && f == FilterMode.HIGHPASS_HALF_OUT) s += 0.2f
+        // Two sweeps that pass each other read as one gesture on a long, synced window.
+        if (c.sync && c.fadeMs >= 5000 && f == FilterMode.HIGHPASS_IN_HIGHPASS_OUT) s += 0.25f
+        if (!c.sync && c.beatSure && c.fadeMs >= 5000 && f == FilterMode.HIGHPASS_IN_HIGHPASS_OUT) s += 0.1f
+        // Low-passed outgoing plus high-passed incoming keep the tracks in different bands, which hides a key clash.
+        if (c.clash && f == FilterMode.HIGHPASS_IN_LOWPASS_OUT) s += 0.25f
         // Long windows leave room for both sweeps to read as one gesture.
-        if (c.fadeMs >= 6000 && !c.noData && f == FilterMode.LOWPASS_IN_LOWPASS_OUT) s += 0.15f
+        if (c.fadeMs >= 5000 && !c.noData && f == FilterMode.LOWPASS_IN_LOWPASS_OUT) s += 0.2f
         return s
     }
 
@@ -144,17 +231,26 @@ internal object AutomixAxisSelector {
         var s = 0f
         if (x == EffectMode.NONE) s += 0.15f
         if (c.sync && x == EffectMode.NONE) s += 0.2f
-        if (!c.sync && c.beatSure && (x == EffectMode.REVERB_CUT_END || x == EffectMode.ECHO_HALF_CUT_END)) s += 0.3f
+        if (!c.sync && c.beatSure && (x == EffectMode.REVERB_CUT_END || x.isTempoDelay)) s += 0.3f
         if (!c.sync && !c.beatSure && !c.noData && x == EffectMode.REVERB_OUT_END) s += 0.3f
-        if (c.falling && x == EffectMode.REVERB_OUT_CENTER) s += 0.2f
+        // A cut-end effect also unlocks the cut volume and EQ none (+0.5 together); an outgoing track that
+        // fades on its own suits a tail that keeps ringing instead.
+        if (!c.sync && c.beatSure && !c.hardEnd && x.isTempoDelay && x.isOutEnd) s += 0.1f
+        if (c.falling && x == EffectMode.REVERB_OUT_CENTER) s += 0.3f
         if (c.clash && (x == EffectMode.REVERB_OUT_CENTER || x == EffectMode.REVERB_CUT_END || x == EffectMode.REVERB_OUT_END)) s += 0.15f
         if (c.hardEnd && x.isCutEnd) s += 0.2f
-        if (c.noData && x == EffectMode.NONE) s += 0.1f
+        if (c.noData && x == EffectMode.REVERB_OUT_END) s += 0.2f
         return s
     }
 
     private fun rawScore(a: ResolvedAxes, c: SelectorInputs): Float {
-        var s = vScore(a.volume, c) + eScore(a.eq, c) + fScore(a.filter, c) + xScore(a.effect, c)
+        var eq = eScore(a.eq, a.volume, c)
+        // A high-pass sweep hands the bass over by itself, and the ban list then forces a weaker EQ mode.
+        // Score the bass handling as the reference swap would, so the sweep is not punished for that.
+        if (a.filter.highpassesIncoming || a.filter.highpassesOutgoing) {
+            eq = maxOf(eq, eScore(EqMode.CENTER_BASS_SWAP, VolumeMode.SMOOTH_CROSSFADE, c))
+        }
+        var s = vScore(a.volume, c) + eq + fScore(a.filter, c) + xScore(a.effect, c)
         // Using a filter sweep and an effect together is a rare treat, not the default.
         if (a.filter != FilterMode.NONE && a.effect != EffectMode.NONE) s -= DENSITY_PENALTY
         return s
@@ -166,13 +262,17 @@ internal object AutomixAxisSelector {
         else -> REPEAT_PENALTY
     }
 
-    /** Small deterministic tie-break from the track pair; no Random objects (control thread, but cheap). */
+    /**
+     * Small deterministic tie-break from the track pair; no Random objects (control thread, but cheap).
+     * The ordinals are hashed in, not added: with a linear mix the highest ordinal would win every tie.
+     */
     private fun jitter(seed: Int, a: ResolvedAxes): Float {
-        var h = seed * 31 + a.volume.ordinal
-        h = h * 31 + a.eq.ordinal
-        h = h * 31 + a.filter.ordinal
-        h = h * 31 + a.effect.ordinal
-        return ((h % 997 + 997) % 997) / 997f * 1e-4f
+        var h = seed
+        for (o in intArrayOf(a.volume.ordinal, a.eq.ordinal, a.filter.ordinal, a.effect.ordinal)) {
+            h = (h xor o) * -1640531535 // 0x9E3779B1
+            h = h xor (h ushr 15)
+        }
+        return ((h ushr 1) % 997) / 997f * JITTER
     }
 
     /**
@@ -182,9 +282,17 @@ internal object AutomixAxisSelector {
      */
     fun select(ctx: SelectorInputs, history: AxisHistory, seed: Int): Selection {
         val raw = HashMap<ResolvedAxes, Float>()
-        for (v in V) for (e in E) for (fi in FI) for (x in X) {
-            val a = ResolvedAxes(v, e, fi, x)
-            if (eligible(a, ctx)) raw[a] = rawScore(a, ctx)
+        // Prune on the gates before building a combination; same result as testing every one with [eligible].
+        for (v in V) for (x in X) {
+            if (!volumeOk(v, ctx, x) || !effectOk(x, ctx)) continue
+            for (e in E) {
+                if (!eqOk(e, ctx, v)) continue
+                for (fi in FI) {
+                    if (!filterOk(fi, ctx)) continue
+                    val a = ResolvedAxes(v, e, fi, x)
+                    if (crossOk(a)) raw[a] = rawScore(a, ctx)
+                }
+            }
         }
         // Smooth crossfade + quick bass cut with nothing else is always eligible, so raw is never empty.
         var best: ResolvedAxes? = null
@@ -196,6 +304,7 @@ internal object AutomixAxisSelector {
             total -= axisPenalty(base, raw, history.eq, EqMode.entries, a.eq) { a.copy(eq = it) }
             total -= axisPenalty(base, raw, history.filter, FilterMode.entries, a.filter) { a.copy(filter = it) }
             total -= axisPenalty(base, raw, history.effect, EffectMode.entries, a.effect) { a.copy(effect = it) }
+            total -= familyPenalty(base, raw, history.effect, a)
             val withJitter = total + jitter(seed, a)
             if (withJitter > bestPenalized) {
                 bestPenalized = withJitter
@@ -221,6 +330,25 @@ internal object AutomixAxisSelector {
         }
         if (alt == Float.NEGATIVE_INFINITY) return 0f // nothing else to switch to
         return if (base - alt <= MEMORY_CLOSE) penalty else 0f
+    }
+
+    /**
+     * Seven echo and delay modes score alike, so repeats of the exact mode are rare while "an echo again"
+     * would not be. A different mode of the same family as the last transition's effect costs the same
+     * single-repeat penalty, again only when an effect of another family (or none) is nearly as good.
+     */
+    private fun familyPenalty(base: Float, raw: Map<ResolvedAxes, Float>, history: List<EffectMode>, a: ResolvedAxes): Float {
+        val family = a.effect.family ?: return 0f
+        val last = history.firstOrNull() ?: return 0f
+        if (last == a.effect || last.family != family) return 0f
+        var alt = Float.NEGATIVE_INFINITY
+        for (other in EffectMode.entries) {
+            if (other.family == family) continue
+            val s = raw[a.copy(effect = other)] ?: continue
+            if (s > alt) alt = s
+        }
+        if (alt == Float.NEGATIVE_INFINITY) return 0f
+        return if (base - alt <= MEMORY_CLOSE) REPEAT_PENALTY else 0f
     }
 
     private fun describe(c: SelectorInputs): String = buildString {

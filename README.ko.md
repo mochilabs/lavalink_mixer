@@ -161,9 +161,11 @@ Content-Type: application/json
 | 볼륨 | `smoothCrossfade`, `overlap`, `fadeInFadeOut`, `cutInFadeOut`, `fadeInCutOut`, `centerCut`, `linearCrossfade`, `fadeInFastOut`, `fadeInCutOutBarBefore`, `overlapCutOutBarBefore` |
 | EQ | `centerBassSwap`, `endBassSwap`, `startBassSwap`, `threeBandFade`, `quickBassCut`, `none`, `longBassCut`, `bassFadeOut` |
 | 필터 | `none`, `lowpassOut`, `lowpassIn`, `lowpassInLowpassOut`, `lowpassInHighpassOut`, `highpassIn`, `highpassOut`, `highpassHalfOut`, `highpassInHighpassOut`, `highpassInLowpassOut` |
-| 이펙트 | `none`, `reverbOutCenter`, `reverbCutEnd`, `reverbOutEnd`, `echoHalfCutEnd` |
+| 이펙트 | `none`, `reverbOutCenter`, `reverbCutEnd`, `reverbOutEnd`, `echoHalfCutEnd`, `echoHalfOutEnd`, `echoThreeQuarterCutEnd`, `echoThreeQuarterOutEnd`, `echoOneCutEnd`, `echoOneOutEnd`, `delayHalfCutEnd`, `delayThreeQuarterCutEnd` |
 
 구간이 길수록 고를 수 있는 모드가 늘어납니다. `quickBassCut`을 제외한 EQ 모드는 2.5초, 3밴드 페이드와 이중 스윕은 3.5초가 필요하고 2.5초 미만이면 `quickBassCut`만 쓰입니다. `centerCut`, `fadeInCutOutBarBefore`, `overlapCutOutBarBefore`는 이전 곡을 한 번 자르며(창 중앙 또는 끝 한 마디 전), 컷 엔드 이펙트도 컷을 요구하면 더 이른 쪽이 적용됩니다. 컷 엔드 이펙트와 `overlap` 볼륨, `centerCut`과 모든 이펙트, `threeBandFade`와 다음 곡 로우패스, 다음 곡 하이패스와 이전 곡 저음을 일찍 빼는 EQ(다음 곡 저음은 끝 3분의 1에야 들어옴)처럼 절대 함께 고르지 않는 조합도 있습니다. 축마다 길드에서 최근 몇 번의 선택을 기억하며, 거의 비슷한 대안이 있을 때만 반복에 감점을 줍니다. 선택은 곡 쌍마다 한 번 고정되므로 폴링이 반복돼도 바뀌지 않습니다. `DOWNBEAT_CUT`은 10 ms 마디 컷을 그대로 쓰며 `fadeInCutOut` / `quickBassCut` / `none` / `none`으로 보고됩니다.
+
+에코·딜레이 모드는 이전 곡의 박에서 반복 간격(반 박, 3/4박, 한 박)을 정합니다. `delay*` 모드는 피드백을 낮추고 루프 필터를 끄므로 반복이 밝게 남습니다. 박자를 믿을 수 있고 템포 동기가 아닌 쌍에서만 쓰이며, 3/4박·한 박 모드는 지연이 650 ms 이하일 때만 쓰입니다(한 박 에코는 약 92 bpm 이상). `*CutEnd`는 끝 부근에서 이전 곡을 자르고 반복만 이어 가며, `*OutEnd`는 끝까지 send를 올립니다. 직전 전환과 같은 계열은 거의 비슷한 대안이 있을 때 연속으로 고르지 않습니다.
 
 리버브·에코 꼬리는 다음 곡으로 핸드오프된 뒤에도 이어지며, 곡이 바뀌거나 재생이 멈추거나 겹침이 중단되면 끝납니다. 전환마다 `overlapStart` 이벤트와 Lavalink 로그 한 줄에 고른 축과 근거가 남습니다.
 

@@ -5,6 +5,7 @@ import kotlin.math.abs
 /**
  * Feedback echo whose delay is a tempo-derived sample count. The repeats pass through a
  * 220 Hz high-pass and a 4.2 kHz low-pass inside the loop, so they thin out as they fade.
+ * A delay recipe turns [EffectParams.loopFilter] off and uses less feedback, so a few clean repeats remain.
  *
  * The loop works in blocks no longer than the delay, so a block's read region never
  * overlaps its write region and the biquads can run on whole arrays.
@@ -21,6 +22,7 @@ class TempoSyncedEcho : TransitionEffectProcessor {
     private var write = 0
     private var delay = 12_000
     private var feedback = 0.45f
+    private var loopFilter = true
     private val tail = TailClock()
     override val tailDone: Boolean get() = tail.done
 
@@ -31,6 +33,7 @@ class TempoSyncedEcho : TransitionEffectProcessor {
     override fun configure(p: EffectParams) {
         delay = p.delaySamples.coerceIn(MIN_DELAY, BUFFER - 1)
         feedback = p.feedback.coerceIn(0f, 0.9f)
+        loopFilter = p.loopFilter
         tail.configure(p.tailMaxSamples)
     }
 
@@ -82,8 +85,10 @@ class TempoSyncedEcho : TransitionEffectProcessor {
                 val a = abs(l).coerceAtLeast(abs(r))
                 if (a > peak) peak = a
             }
-            hpL.process(readL, readL, 0, 0, n); lpL.process(readL, readL, 0, 0, n)
-            hpR.process(readR, readR, 0, 0, n); lpR.process(readR, readR, 0, 0, n)
+            if (loopFilter) {
+                hpL.process(readL, readL, 0, 0, n); lpL.process(readL, readL, 0, 0, n)
+                hpR.process(readR, readR, 0, 0, n); lpR.process(readR, readR, 0, 0, n)
+            }
             for (i in 0 until n) {
                 val at = done + i
                 var xl = 0f

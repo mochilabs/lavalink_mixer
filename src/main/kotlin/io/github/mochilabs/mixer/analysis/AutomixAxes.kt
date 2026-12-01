@@ -52,15 +52,36 @@ enum class FilterMode(val wireName: String) {
         get() = this == HIGHPASS_OUT || this == HIGHPASS_HALF_OUT || this == HIGHPASS_IN_HIGHPASS_OUT
 }
 
-enum class EffectMode(val wireName: String) {
-    NONE("none"),
-    REVERB_OUT_CENTER("reverbOutCenter"),
-    REVERB_CUT_END("reverbCutEnd"),
-    REVERB_OUT_END("reverbOutEnd"),
-    ECHO_HALF_CUT_END("echoHalfCutEnd");
+/** The kind of processor an effect mode runs; the selector avoids two of the same kind in a row. */
+enum class EffectFamily { REVERB, ECHO, DELAY }
 
-    /** True when the dry signal is cut near the end and only the wet tail remains. */
-    val isCutEnd: Boolean get() = this == REVERB_CUT_END || this == ECHO_HALF_CUT_END
+/**
+ * [isCutEnd]: the dry signal is cut near the end and only the wet tail remains.
+ * [isOutEnd]: the send keeps rising to the end of the window and the tail rings over the incoming track.
+ * [beatFraction]: delay time as a fraction of the outgoing beat (echo and delay modes only).
+ */
+enum class EffectMode(
+    val wireName: String,
+    val family: EffectFamily? = null,
+    val isCutEnd: Boolean = false,
+    val isOutEnd: Boolean = false,
+    val beatFraction: Double = 0.0,
+) {
+    NONE("none"),
+    REVERB_OUT_CENTER("reverbOutCenter", EffectFamily.REVERB),
+    REVERB_CUT_END("reverbCutEnd", EffectFamily.REVERB, isCutEnd = true),
+    REVERB_OUT_END("reverbOutEnd", EffectFamily.REVERB, isOutEnd = true),
+    ECHO_HALF_CUT_END("echoHalfCutEnd", EffectFamily.ECHO, isCutEnd = true, beatFraction = 0.5),
+    ECHO_HALF_OUT_END("echoHalfOutEnd", EffectFamily.ECHO, isOutEnd = true, beatFraction = 0.5),
+    ECHO_THREE_QUARTER_CUT_END("echoThreeQuarterCutEnd", EffectFamily.ECHO, isCutEnd = true, beatFraction = 0.75),
+    ECHO_THREE_QUARTER_OUT_END("echoThreeQuarterOutEnd", EffectFamily.ECHO, isOutEnd = true, beatFraction = 0.75),
+    ECHO_ONE_CUT_END("echoOneCutEnd", EffectFamily.ECHO, isCutEnd = true, beatFraction = 1.0),
+    ECHO_ONE_OUT_END("echoOneOutEnd", EffectFamily.ECHO, isOutEnd = true, beatFraction = 1.0),
+    DELAY_HALF_CUT_END("delayHalfCutEnd", EffectFamily.DELAY, isCutEnd = true, beatFraction = 0.5),
+    DELAY_THREE_QUARTER_CUT_END("delayThreeQuarterCutEnd", EffectFamily.DELAY, isCutEnd = true, beatFraction = 0.75);
+
+    /** Tempo-derived delay line (echo or delay), as opposed to the reverb. */
+    val isTempoDelay: Boolean get() = beatFraction > 0.0
 }
 
 /** One concrete choice per axis. */
@@ -76,7 +97,7 @@ data class ResolvedAxes(
 
 enum class EqBand { LOW, MID, HIGH }
 
-enum class EffectType { REVERB, ECHO_HALF }
+enum class EffectType { REVERB, ECHO }
 
 /**
  * Immutable effect settings carried by a recipe. The audio thread configures
@@ -89,4 +110,6 @@ data class EffectParams(
     val feedback: Float,
     val rt60Sec: Float,
     val tailMaxSamples: Int,
+    /** False drops the 220 Hz / 4.2 kHz filters in the feedback loop, so repeats keep the full band (delay). */
+    val loopFilter: Boolean = true,
 )

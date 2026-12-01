@@ -66,7 +66,7 @@ class AutomixAxisSelectorTest {
             if (a.effect.isCutEnd) {
                 assertTrue(a.volume !in setOf(VolumeMode.OVERLAP, VolumeMode.FADE_IN_FADE_OUT, VolumeMode.CENTER_CUT), a.describe())
             }
-            assertFalse(a.volume == VolumeMode.FADE_IN_FADE_OUT && a.effect in setOf(EffectMode.REVERB_OUT_END, EffectMode.REVERB_OUT_CENTER), a.describe())
+            assertFalse(a.volume == VolumeMode.FADE_IN_FADE_OUT && (a.effect.isOutEnd || a.effect == EffectMode.REVERB_OUT_CENTER), a.describe())
             assertFalse(a.eq == EqMode.THREE_BAND_FADE && a.filter in setOf(
                 FilterMode.LOWPASS_IN, FilterMode.LOWPASS_IN_LOWPASS_OUT, FilterMode.LOWPASS_IN_HIGHPASS_OUT,
             ), a.describe())
@@ -80,7 +80,7 @@ class AutomixAxisSelectorTest {
         for (a in allAxes()) {
             val banned = (a.effect.isCutEnd && a.volume == VolumeMode.OVERLAP) ||
                 (a.effect.isCutEnd && a.volume == VolumeMode.FADE_IN_FADE_OUT) ||
-                (a.volume == VolumeMode.FADE_IN_FADE_OUT && a.effect in setOf(EffectMode.REVERB_OUT_END, EffectMode.REVERB_OUT_CENTER)) ||
+                (a.volume == VolumeMode.FADE_IN_FADE_OUT && (a.effect.isOutEnd || a.effect == EffectMode.REVERB_OUT_CENTER)) ||
                 (a.eq == EqMode.THREE_BAND_FADE && a.filter in setOf(
                     FilterMode.LOWPASS_IN, FilterMode.LOWPASS_IN_LOWPASS_OUT, FilterMode.LOWPASS_IN_HIGHPASS_OUT,
                 )) ||
@@ -264,6 +264,41 @@ class AutomixAxisSelectorTest {
     }
 
     @Test
+    fun `longer echo delays need a tempo whose delay fits the 650 ms line`() {
+        fun ok(x: EffectMode, bpm: Float, fadeMs: Long = 8000L) = AutomixAxisSelector.eligible(
+            ResolvedAxes(VolumeMode.SMOOTH_CROSSFADE, EqMode.CENTER_BASS_SWAP, FilterMode.NONE, x),
+            inputs(fadeMs = fadeMs, outGrid = grid(bpm)),
+        )
+        // 120 bpm: beat 500 ms, so every delay fits.
+        for (x in EffectMode.entries.filter { it.isTempoDelay }) assertTrue(ok(x, 120f), x.name)
+        // 80 bpm: beat 750 ms. Half and three-quarter beats are 375 / 562 ms; one beat is 750 ms and is out.
+        assertTrue(ok(EffectMode.ECHO_THREE_QUARTER_CUT_END, 80f))
+        assertFalse(ok(EffectMode.ECHO_ONE_CUT_END, 80f))
+        assertFalse(ok(EffectMode.ECHO_ONE_OUT_END, 80f))
+        // 40 bpm: even three quarters of a beat is too long, but the half-beat modes keep their old gate.
+        assertFalse(ok(EffectMode.ECHO_THREE_QUARTER_OUT_END, 40f, 8000L))
+        assertTrue(ok(EffectMode.ECHO_HALF_OUT_END, 40f, 8000L))
+        assertTrue(ok(EffectMode.DELAY_HALF_CUT_END, 40f, 8000L))
+        // Every one of them needs an unsynced pair.
+        val synced = inputs(fadeMs = 8000L, base = TransitionStrategy.BEATMATCHED_BLEND)
+        for (x in EffectMode.entries.filter { it.isTempoDelay }) {
+            assertFalse(AutomixAxisSelector.eligible(ResolvedAxes(VolumeMode.SMOOTH_CROSSFADE, EqMode.CENTER_BASS_SWAP, FilterMode.NONE, x), synced), x.name)
+        }
+    }
+
+    @Test
+    fun `an echo is not followed by another echo when a nearly as good alternative exists`() {
+        val ctx = inputs(fadeMs = 8000L, base = TransitionStrategy.ABSOLUTE_FALLBACK, outGrid = grid(120f, 0.9f), inGrid = grid(132f, 0.9f))
+        val afterEcho = none.copy(effect = listOf(EffectMode.ECHO_HALF_CUT_END))
+        val fresh = (0 until 40).map { AutomixAxisSelector.select(ctx, none, seed = it).axes.effect }
+        assertTrue(fresh.any { it.family == EffectFamily.ECHO }, "an echo is a normal pick without history")
+        for (seed in 0 until 40) {
+            val x = AutomixAxisSelector.select(ctx, afterEcho, seed).axes.effect
+            assertFalse(x.family == EffectFamily.ECHO, "seed $seed picked $x right after an echo")
+        }
+    }
+
+    @Test
     fun `selection always comes from the eligible set`() {
         for (ctx in situations()) {
             val sel = AutomixAxisSelector.select(ctx, none, seed = 11)
@@ -332,6 +367,8 @@ class AutomixAxisSelectorTest {
         assertTrue(fadeOut.endRms < fadeOut.rms * 0.3f, "fade out: ${fadeOut.endRms} vs ${fadeOut.rms}")
         assertEquals(0f, TransitionFeatureAnalyzer.analyze(emptyList()).endRms)
     }
+
+    private fun AxisHistory.copy(effect: List<EffectMode>) = AxisHistory(volume, eq, filter, effect)
 
     private fun AxisHistory.plus(a: ResolvedAxes) = AxisHistory(
         (listOf(a.volume) + volume).take(5), (listOf(a.eq) + eq).take(5),

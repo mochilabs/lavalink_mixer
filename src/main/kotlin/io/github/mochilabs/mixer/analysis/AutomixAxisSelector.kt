@@ -31,6 +31,9 @@ internal object AutomixAxisSelector {
     const val LONG_GATE_MS = 3500L
     const val MID_GATE_MS = 2500L
 
+    /** Longest tempo-derived delay the echo line holds; matches the builder's 31,200 samples. */
+    private const val MAX_DELAY_MS = 650.0
+
     /** Memory penalty only counts when the best alternative on that axis is this close. */
     private const val MEMORY_CLOSE = 0.15f
     private const val REPEAT_PENALTY = 0.10f
@@ -86,8 +89,10 @@ internal object AutomixAxisSelector {
         EffectMode.NONE -> true
         EffectMode.REVERB_OUT_CENTER, EffectMode.REVERB_OUT_END -> c.fadeMs >= MID_GATE_MS
         EffectMode.REVERB_CUT_END -> c.fadeMs >= MID_GATE_MS && !c.sync
-        EffectMode.ECHO_HALF_CUT_END -> c.beatSure && !c.sync &&
-            c.fadeMs.toDouble() >= 2.0 * c.beatMs + 500.0
+        // Echo and delay: a sure beat, no tempo sync, and room for two beats. Longer delays than a half beat must
+        // also fit the 650 ms line, or the builder would clamp them off the beat grid (one beat needs about 92 bpm).
+        else -> c.beatSure && !c.sync && c.fadeMs.toDouble() >= 2.0 * c.beatMs + 500.0 &&
+            (x.beatFraction <= 0.5 || c.beatMs * x.beatFraction <= MAX_DELAY_MS)
     }
 
     private fun isLowpassIn(f: FilterMode) =
@@ -100,7 +105,7 @@ internal object AutomixAxisSelector {
             if (a.volume == VolumeMode.FADE_IN_FADE_OUT) return false
         }
         if (a.volume == VolumeMode.FADE_IN_FADE_OUT &&
-            (a.effect == EffectMode.REVERB_OUT_END || a.effect == EffectMode.REVERB_OUT_CENTER)
+            (a.effect.isOutEnd || a.effect == EffectMode.REVERB_OUT_CENTER)
         ) {
             return false
         }
@@ -198,7 +203,7 @@ internal object AutomixAxisSelector {
         var s = 0f
         if (x == EffectMode.NONE) s += 0.15f
         if (c.sync && x == EffectMode.NONE) s += 0.2f
-        if (!c.sync && c.beatSure && (x == EffectMode.REVERB_CUT_END || x == EffectMode.ECHO_HALF_CUT_END)) s += 0.3f
+        if (!c.sync && c.beatSure && (x == EffectMode.REVERB_CUT_END || x.isTempoDelay)) s += 0.3f
         if (!c.sync && !c.beatSure && !c.noData && x == EffectMode.REVERB_OUT_END) s += 0.3f
         if (c.falling && x == EffectMode.REVERB_OUT_CENTER) s += 0.2f
         if (c.clash && (x == EffectMode.REVERB_OUT_CENTER || x == EffectMode.REVERB_CUT_END || x == EffectMode.REVERB_OUT_END)) s += 0.15f
@@ -220,13 +225,17 @@ internal object AutomixAxisSelector {
         else -> REPEAT_PENALTY
     }
 
-    /** Small deterministic tie-break from the track pair; no Random objects (control thread, but cheap). */
+    /**
+     * Small deterministic tie-break from the track pair; no Random objects (control thread, but cheap).
+     * The ordinals are hashed in, not added: with a linear mix the highest ordinal would win every tie.
+     */
     private fun jitter(seed: Int, a: ResolvedAxes): Float {
-        var h = seed * 31 + a.volume.ordinal
-        h = h * 31 + a.eq.ordinal
-        h = h * 31 + a.filter.ordinal
-        h = h * 31 + a.effect.ordinal
-        return ((h % 997 + 997) % 997) / 997f * 1e-4f
+        var h = seed
+        for (o in intArrayOf(a.volume.ordinal, a.eq.ordinal, a.filter.ordinal, a.effect.ordinal)) {
+            h = (h xor o) * -1640531535 // 0x9E3779B1
+            h = h xor (h ushr 15)
+        }
+        return ((h ushr 1) % 997) / 997f * 1e-4f
     }
 
     /**
@@ -258,6 +267,7 @@ internal object AutomixAxisSelector {
             total -= axisPenalty(base, raw, history.eq, EqMode.entries, a.eq) { a.copy(eq = it) }
             total -= axisPenalty(base, raw, history.filter, FilterMode.entries, a.filter) { a.copy(filter = it) }
             total -= axisPenalty(base, raw, history.effect, EffectMode.entries, a.effect) { a.copy(effect = it) }
+            total -= familyPenalty(base, raw, history.effect, a)
             val withJitter = total + jitter(seed, a)
             if (withJitter > bestPenalized) {
                 bestPenalized = withJitter
@@ -283,6 +293,25 @@ internal object AutomixAxisSelector {
         }
         if (alt == Float.NEGATIVE_INFINITY) return 0f // nothing else to switch to
         return if (base - alt <= MEMORY_CLOSE) penalty else 0f
+    }
+
+    /**
+     * Seven echo and delay modes score alike, so repeats of the exact mode are rare while "an echo again"
+     * would not be. A different mode of the same family as the last transition's effect costs the same
+     * single-repeat penalty, again only when an effect of another family (or none) is nearly as good.
+     */
+    private fun familyPenalty(base: Float, raw: Map<ResolvedAxes, Float>, history: List<EffectMode>, a: ResolvedAxes): Float {
+        val family = a.effect.family ?: return 0f
+        val last = history.firstOrNull() ?: return 0f
+        if (last == a.effect || last.family != family) return 0f
+        var alt = Float.NEGATIVE_INFINITY
+        for (other in EffectMode.entries) {
+            if (other.family == family) continue
+            val s = raw[a.copy(effect = other)] ?: continue
+            if (s > alt) alt = s
+        }
+        if (alt == Float.NEGATIVE_INFINITY) return 0f
+        return if (base - alt <= MEMORY_CLOSE) REPEAT_PENALTY else 0f
     }
 
     private fun describe(c: SelectorInputs): String = buildString {

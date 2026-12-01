@@ -42,6 +42,9 @@ internal object AutomixRecipeBuilder {
     private const val ECHO_FEEDBACK = 0.45f
     private const val ECHO_TAIL_CAP_SEC = 4.0
     private const val ECHO_REPEATS = 8.7
+    private const val DELAY_FEEDBACK = 0.3f
+    private const val DELAY_REPEATS = 5.8
+    private const val OUT_END_SEND = 0.75f
     private const val ECHO_MIN_DELAY = 4_800
     private const val ECHO_MAX_DELAY = 31_200
     private const val ECHO_FALLBACK_BEAT = 24_000.0
@@ -63,8 +66,7 @@ internal object AutomixRecipeBuilder {
 
     private fun effectCutSample(fadeSamples: Long, effect: EffectMode): Long? = when (effect) {
         EffectMode.REVERB_CUT_END -> (fadeSamples * CUT_END_REVERB).roundToLong()
-        EffectMode.ECHO_HALF_CUT_END -> (fadeSamples * CUT_END_ECHO).roundToLong()
-        else -> null
+        else -> if (effect.isTempoDelay && effect.isCutEnd) (fadeSamples * CUT_END_ECHO).roundToLong() else null
     }
 
     private fun centerCutSample(f: Long, bar: Double?): Long {
@@ -308,16 +310,30 @@ internal object AutomixRecipeBuilder {
                 send(out, f, 0.3, 1.0, 0f, 0.75f)
                 EffectParams(EffectType.REVERB, 0, 0f, REVERB_RT60_SEC, reverbTail)
             }
-            EffectMode.ECHO_HALF_CUT_END -> {
-                val beatSamples = beat?.takeIf { it > 0.0 } ?: ECHO_FALLBACK_BEAT
-                val delay = (beatSamples / 2.0).roundToInt().coerceIn(ECHO_MIN_DELAY, ECHO_MAX_DELAY)
-                val end = sendEnd(f, dryCut, CUT_END_ECHO)
-                val start = (1.0 - 2.0 * beatSamples / f.toDouble()).coerceIn(0.0, max(end - 0.02, 0.0))
-                send(out, f, start, end, 0f, 0.85f)
-                send(out, f, end, min(end + 0.02, 1.0), 0.85f, 0f)
-                val tail = min(ECHO_REPEATS * delay, ECHO_TAIL_CAP_SEC * SAMPLE_RATE).toInt()
-                EffectParams(EffectType.ECHO_HALF, delay, ECHO_FEEDBACK, 0f, max(tail, delay))
-            }
+            else -> tempoDelay(out, f, effect, beat, dryCut)
         }
+    }
+
+    /** Echo (feedback 0.45, filtered loop) or delay (feedback 0.3, open loop) at a fraction of the beat. */
+    private fun tempoDelay(
+        out: MutableList<ParamAutomation>, f: Long, effect: EffectMode, beat: Double?, dryCut: Long?,
+    ): EffectParams {
+        val beatSamples = beat?.takeIf { it > 0.0 } ?: ECHO_FALLBACK_BEAT
+        val delay = (beatSamples * effect.beatFraction).roundToInt().coerceIn(ECHO_MIN_DELAY, ECHO_MAX_DELAY)
+        if (effect.isCutEnd) {
+            val end = sendEnd(f, dryCut, CUT_END_ECHO)
+            val start = (1.0 - 2.0 * beatSamples / f.toDouble()).coerceIn(0.0, max(end - 0.02, 0.0))
+            send(out, f, start, end, 0f, 0.85f)
+            send(out, f, end, min(end + 0.02, 1.0), 0.85f, 0f)
+        } else {
+            // The dry signal fades with the volume mode; the send rises over the last three beats and the tail rings on.
+            val start = (1.0 - 3.0 * beatSamples / f.toDouble()).coerceIn(0.0, 0.9)
+            send(out, f, start, 1.0, 0f, OUT_END_SEND)
+        }
+        val delayMode = effect.family == EffectFamily.DELAY
+        val feedback = if (delayMode) DELAY_FEEDBACK else ECHO_FEEDBACK
+        val repeats = if (delayMode) DELAY_REPEATS else ECHO_REPEATS
+        val tail = min(repeats * delay, ECHO_TAIL_CAP_SEC * SAMPLE_RATE).toInt()
+        return EffectParams(EffectType.ECHO, delay, feedback, 0f, max(tail, delay), loopFilter = !delayMode)
     }
 }

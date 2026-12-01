@@ -222,3 +222,12 @@
   - outgoing HPF(`highpassOut`, `highpassHalfOut`, `highpassInHighpassOut`): `centerBassSwap`, `endBassSwap`, `threeBandFade`와 금지. 계획의 "end만 금지"에서 `centerBassSwap`을 더했다(0.3F~0.485F 저음 공백).
   - `highpassInHighpassOut`은 두 규칙의 교집합이라 EQ가 `none`과 `bassFadeOut`뿐이다. 이 모드는 중간 저음이 비는 것이 본래 소리다.
 - 점수: `highpassIn`은 `rising`, `highpassOut`은 `falling`, `highpassHalfOut`은 `falling` 또는 박자 불확실, `highpassInHighpassOut`은 동기 + F ≥ 6초, `highpassInLowpassOut`은 키 충돌(두 곡이 다른 대역에 놓임).
+
+### 3단계 (효과 7종)
+
+- `EffectMode`에 `family`(`REVERB`/`ECHO`/`DELAY`), `isCutEnd`, `isOutEnd`, `beatFraction`을 생성자 속성으로 넣었다. `EffectType`은 `REVERB`, `ECHO` 두 값으로 줄였다(`ECHO_HALF` 이름 변경; 외부 노출 없음).
+- `EffectParams.loopFilter`(기본 true) 추가. 끄면 `TempoSyncedEcho`가 루프의 220Hz HPF / 4.2kHz LPF를 건너뛴다(딜레이). 딜레이는 피드백 0.3, 반복 5.8회분 꼬리.
+- 선택기 게이트: 에코·딜레이 공통으로 `beatSure`, 비동기, F ≥ 2박 + 0.5초. 지연이 반 박을 넘는 모드(3/4, 1박)는 `beatMs × 비율 ≤ 650ms`도 필요하다. 반 박 모드는 기존 게이트 그대로(느린 곡에서는 빌더가 650ms로 자른다).
+- `fadeInFadeOut`과 금지하는 효과를 "리버브 아웃엔드·아웃센터"에서 "모든 `*OutEnd` + 리버브 아웃센터"로 넓혔다.
+- 계열 반복 패널티: 직전 효과와 계열이 같지만 모드가 다르면 `REPEAT_PENALTY`를 준다(다른 계열 효과가 거의 비슷한 점수일 때만).
+- **동점 처리 수정.** 기존 `jitter`는 서수를 선형으로 더해서 동점이면 항상 서수가 가장 큰 모드가 이겼다. 여섯 개가 동점인 컷 엔드 효과 중 `delayThreeQuarterCutEnd`만 나왔고 에코 4종은 한 번도 선택되지 않았다. 서수를 해시로 섞도록 바꿨다. 이전 4개 축의 동점 결과(예: 동점인 필터 둘 중 어느 쪽)가 바뀔 수 있으나 점수 차가 있는 선택은 그대로다.

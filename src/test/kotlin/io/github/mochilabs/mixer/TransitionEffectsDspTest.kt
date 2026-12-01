@@ -15,7 +15,7 @@ class TransitionEffectsDspTest {
         EffectParams(EffectType.REVERB, 0, 0f, rt60, tail)
 
     private fun echoParams(delay: Int = 12_000, fb: Float = 0.45f, tail: Int = 104_400) =
-        EffectParams(EffectType.ECHO_HALF, delay, fb, 0f, tail)
+        EffectParams(EffectType.ECHO, delay, fb, 0f, tail)
 
     /** Left-channel response to a unit impulse followed by silence. */
     private fun impulseResponse(p: TransitionEffectProcessor, seconds: Double): FloatArray {
@@ -127,6 +127,18 @@ class TransitionEffectsDspTest {
         assertTrue(abs(second - 24_000) <= 48, "second echo at $second")
         assertTrue(abs(ir[12_000]) > abs(ir[second]), "repeats get quieter")
         assertEquals(0f, ir[5_000], "nothing before the first echo")
+    }
+
+    @Test
+    fun `a delay without the loop filter repeats a clean copy while the echo thins its repeats`() {
+        val delay = EffectParams(EffectType.ECHO, 12_000, 0.3f, 0f, 60_000, loopFilter = false)
+        val clean = impulseResponse(TempoSyncedEcho().apply { configure(delay) }, 1.0)
+        assertEquals(1f, clean[12_000], 1e-4f)
+        assertEquals(0.3f, clean[24_000], 1e-3f, "second repeat is the first one times the feedback")
+        val filtered = impulseResponse(TempoSyncedEcho().apply { configure(delay.copy(loopFilter = true)) }, 1.0)
+        assertEquals(1f, filtered[12_000], 1e-4f, "the first repeat is raw either way")
+        val second = (23_900..24_100).maxOf { abs(filtered[it]) }
+        assertTrue(second < 0.25f, "the loop filters should thin the second repeat, got $second")
     }
 
     @Test

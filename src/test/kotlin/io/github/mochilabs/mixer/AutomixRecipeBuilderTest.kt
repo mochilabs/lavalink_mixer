@@ -268,7 +268,7 @@ class AutomixRecipeBuilderTest {
     fun `echo is half a beat, clamped, with a bounded tail`() {
         val r = build(axes(x = EffectMode.ECHO_HALF_CUT_END), beat = 24_000.0)
         val p = assertNotNull(r.effect)
-        assertEquals(EffectType.ECHO_HALF, p.type)
+        assertEquals(EffectType.ECHO, p.type)
         assertEquals(12_000, p.delaySamples)
         assertEquals(0.45f, p.feedback)
         assertTrue(kotlin.math.abs(p.tailMaxSamples - Math.round(8.7 * 12_000).toInt()) <= 1)
@@ -385,6 +385,41 @@ class AutomixRecipeBuilderTest {
     @Test
     fun `eq none adds no band automation`() {
         assertTrue(build(axes(e = EqMode.NONE)).automations.none { it is ParamAutomation.EqBandRamp })
+    }
+
+    @Test
+    fun `echo and delay modes size their delay from the beat and differ in feedback and loop filter`() {
+        val modes = listOf(
+            Triple(EffectMode.ECHO_HALF_CUT_END, 12_000, true), Triple(EffectMode.ECHO_HALF_OUT_END, 12_000, false),
+            Triple(EffectMode.ECHO_THREE_QUARTER_CUT_END, 18_000, true), Triple(EffectMode.ECHO_THREE_QUARTER_OUT_END, 18_000, false),
+            Triple(EffectMode.ECHO_ONE_CUT_END, 24_000, true), Triple(EffectMode.ECHO_ONE_OUT_END, 24_000, false),
+            Triple(EffectMode.DELAY_HALF_CUT_END, 12_000, true), Triple(EffectMode.DELAY_THREE_QUARTER_CUT_END, 18_000, true),
+        )
+        for ((x, delay, cutEnd) in modes) {
+            val r = build(axes(x = x), beat = 24_000.0)
+            val p = assertNotNull(r.effect, x.name)
+            assertEquals(EffectType.ECHO, p.type, x.name)
+            assertEquals(delay, p.delaySamples, x.name)
+            val isDelay = x.family == EffectFamily.DELAY
+            assertEquals(if (isDelay) 0.3f else 0.45f, p.feedback, x.name)
+            assertEquals(!isDelay, p.loopFilter, x.name)
+            assertTrue(p.tailMaxSamples in delay..4 * 48_000, "${x.name} tail ${p.tailMaxSamples}")
+            assertEquals(0f, r.effectSendAt(f), x.name)
+            val cuts = cuts(r)
+            if (cutEnd) {
+                assertEquals(Math.round(f * 0.88), cuts.single().atSample, x.name)
+                assertEquals(0.85f, r.effectSendAt(Math.round(f * 0.88)), 1e-3f, x.name)
+            } else {
+                assertTrue(cuts.isEmpty(), "${x.name} must not cut the dry signal")
+                assertTrue(r.effectSendAt(f - 1) > 0.7f, x.name)
+                assertEquals(0f, r.effectSendAt(Math.round(f * 0.5)), x.name)
+            }
+        }
+        // A slow tempo clamps one beat to 650 ms; a delay's tail is shorter than the echo's.
+        assertEquals(31_200, assertNotNull(build(axes(x = EffectMode.ECHO_ONE_OUT_END), beat = 80_000.0).effect).delaySamples)
+        val echoTail = assertNotNull(build(axes(x = EffectMode.ECHO_HALF_CUT_END)).effect).tailMaxSamples
+        val delayTail = assertNotNull(build(axes(x = EffectMode.DELAY_HALF_CUT_END)).effect).tailMaxSamples
+        assertTrue(delayTail < echoTail)
     }
 
     @Test

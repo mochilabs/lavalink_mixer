@@ -253,3 +253,5 @@
 - **jitter 폭 0.0001 → 0.08.** 선택이 상황별 argmax라 점수 0.05 차이로 모드가 0%↔20%로 뒤집혔다. 0.08 안의 조합은 트랙 쌍마다 번갈아 뽑힌다(쌍마다 결정적).
 
 결과(선택 빈도): `highpassInHighpassOut` 0.03% → 4.7%, `noiseOutEnd` 0.05% → 4.6%, 에코 `*OutEnd` 각 0.1~0.2% → 2.2~2.6%, `reverbOutCenter` 0% → 8.3%. 필터나 효과 사용 88% → 94%. 모든 필터 모드가 1% 이상이다. 아직 낮은 것: `threeBandFade` 0.4%(동기·키 일치·긴 창에서만 가능), `overlapCutOutBarBefore` 0.25%(가능 6%).
+
+검증용 임시 하네스(선택 빈도 측정, 데모 렌더, 실제 자동 믹스)는 `tools/automix-harness/`에 있다. 실행 방법은 그 README를 본다.

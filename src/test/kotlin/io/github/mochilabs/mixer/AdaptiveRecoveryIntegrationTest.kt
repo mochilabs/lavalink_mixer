@@ -53,6 +53,8 @@ class AdaptiveRecoveryIntegrationTest {
         }
         // Known source grids keep this test independent of the BPM estimator.
         val mixer = GuildMixer(900L + fadeBeats, manager, config, Executor { })
+        // Click onsets are measured, so the axes stay fixed whatever the selector prefers.
+        mixer.forcedAxesForTest = ResolvedAxes(VolumeMode.OVERLAP, EqMode.CENTER_BASS_SWAP, FilterMode.NONE, EffectMode.NONE)
         val player = manager.createPlayer()
         try {
             player.setFilterFactory(PcmFilterFactory { _, _, downstream -> mutableListOf(mixer.newFilter(downstream)) })

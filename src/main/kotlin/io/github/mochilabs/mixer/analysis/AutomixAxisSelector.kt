@@ -78,6 +78,8 @@ internal object AutomixAxisSelector {
         FilterMode.NONE -> true
         FilterMode.LOWPASS_OUT, FilterMode.LOWPASS_IN -> c.fadeMs >= MID_GATE_MS
         FilterMode.LOWPASS_IN_LOWPASS_OUT, FilterMode.LOWPASS_IN_HIGHPASS_OUT -> c.fadeMs >= LONG_GATE_MS
+        FilterMode.HIGHPASS_IN, FilterMode.HIGHPASS_OUT, FilterMode.HIGHPASS_HALF_OUT -> c.fadeMs >= MID_GATE_MS
+        FilterMode.HIGHPASS_IN_HIGHPASS_OUT, FilterMode.HIGHPASS_IN_LOWPASS_OUT -> c.fadeMs >= LONG_GATE_MS
     }
 
     private fun effectOk(x: EffectMode, c: SelectorInputs): Boolean = when (x) {
@@ -103,6 +105,23 @@ internal object AutomixAxisSelector {
             return false
         }
         if (a.eq == EqMode.THREE_BAND_FADE && isLowpassIn(a.filter)) return false
+        // A high-passed incoming track brings its bass in only after about two thirds of the window, so the
+        // outgoing bass must still be there then. A high-passed outgoing track loses its bass by 0.3F to 0.4F,
+        // so the incoming bass must already be in. Anything else leaves the middle of the window without bass.
+        if (a.filter.highpassesIncoming) {
+            if (a.eq != EqMode.END_BASS_SWAP && a.eq != EqMode.NONE && a.eq != EqMode.BASS_FADE_OUT) return false
+            if (a.volume == VolumeMode.CENTER_CUT || a.volume == VolumeMode.FADE_IN_FAST_OUT ||
+                a.volume == VolumeMode.FADE_IN_FADE_OUT
+            ) {
+                return false
+            }
+        }
+        if (a.filter.highpassesOutgoing && a.eq in setOf(
+                EqMode.CENTER_BASS_SWAP, EqMode.END_BASS_SWAP, EqMode.THREE_BAND_FADE,
+            )
+        ) {
+            return false
+        }
         // The outgoing track is cut at mid-window, so there is no dry left for an effect to follow.
         if (a.volume == VolumeMode.CENTER_CUT && a.effect != EffectMode.NONE) return false
         return true
@@ -162,6 +181,14 @@ internal object AutomixAxisSelector {
         if (c.rising && f == FilterMode.LOWPASS_IN_HIGHPASS_OUT) s += 0.3f
         if (c.falling && f == FilterMode.LOWPASS_OUT) s += 0.25f
         if (c.noData && f == FilterMode.NONE) s += 0.1f
+        if (c.rising && f == FilterMode.HIGHPASS_IN) s += 0.25f
+        if (c.falling && f == FilterMode.HIGHPASS_OUT) s += 0.25f
+        if (c.falling && f == FilterMode.HIGHPASS_HALF_OUT) s += 0.2f
+        if (!c.sync && !c.beatSure && !c.noData && f == FilterMode.HIGHPASS_HALF_OUT) s += 0.2f
+        // Two sweeps that pass each other read as one gesture on a long, synced window.
+        if (c.sync && c.fadeMs >= 6000 && f == FilterMode.HIGHPASS_IN_HIGHPASS_OUT) s += 0.2f
+        // Low-passed outgoing plus high-passed incoming keep the tracks in different bands, which hides a key clash.
+        if (c.clash && f == FilterMode.HIGHPASS_IN_LOWPASS_OUT) s += 0.25f
         // Long windows leave room for both sweeps to read as one gesture.
         if (c.fadeMs >= 6000 && !c.noData && f == FilterMode.LOWPASS_IN_LOWPASS_OUT) s += 0.15f
         return s

@@ -37,6 +37,19 @@ enum class FilterMode(val wireName: String) {
     LOWPASS_IN("lowpassIn"),
     LOWPASS_IN_LOWPASS_OUT("lowpassInLowpassOut"),
     LOWPASS_IN_HIGHPASS_OUT("lowpassInHighpassOut"),
+    HIGHPASS_IN("highpassIn"),
+    HIGHPASS_OUT("highpassOut"),
+    HIGHPASS_HALF_OUT("highpassHalfOut"),
+    HIGHPASS_IN_HIGHPASS_OUT("highpassInHighpassOut"),
+    HIGHPASS_IN_LOWPASS_OUT("highpassInLowpassOut");
+
+    /** The incoming track starts high-passed, so its bass only arrives late in the window. */
+    val highpassesIncoming: Boolean
+        get() = this == HIGHPASS_IN || this == HIGHPASS_IN_HIGHPASS_OUT || this == HIGHPASS_IN_LOWPASS_OUT
+
+    /** The outgoing track is high-passed upward, so its bass leaves early in the window. */
+    val highpassesOutgoing: Boolean
+        get() = this == HIGHPASS_OUT || this == HIGHPASS_HALF_OUT || this == HIGHPASS_IN_HIGHPASS_OUT
 }
 
 enum class EffectMode(val wireName: String) {

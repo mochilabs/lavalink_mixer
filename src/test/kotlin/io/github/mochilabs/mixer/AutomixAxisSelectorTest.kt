@@ -91,7 +91,15 @@ class AutomixAxisSelectorTest {
                     EqMode.CENTER_BASS_SWAP, EqMode.END_BASS_SWAP, EqMode.THREE_BAND_FADE,
                 )) ||
                 (a.eq == EqMode.THREE_BAND_FADE && a.volume !in setOf(VolumeMode.SMOOTH_CROSSFADE, VolumeMode.OVERLAP)) ||
-                (a.eq == EqMode.NONE && a.volume.isOverlapping)
+                (a.eq == EqMode.NONE && a.volume.isOverlapping) ||
+                // A high-passed incoming track brings its bass late; a high-passed outgoing one loses it early.
+                (a.filter.highpassesIncoming && a.eq !in setOf(EqMode.END_BASS_SWAP, EqMode.NONE, EqMode.BASS_FADE_OUT)) ||
+                (a.filter.highpassesIncoming && a.volume in setOf(
+                    VolumeMode.CENTER_CUT, VolumeMode.FADE_IN_FAST_OUT, VolumeMode.FADE_IN_FADE_OUT,
+                )) ||
+                (a.filter.highpassesOutgoing && a.eq in setOf(
+                    EqMode.CENTER_BASS_SWAP, EqMode.END_BASS_SWAP, EqMode.THREE_BAND_FADE,
+                ))
             if (banned) for (c in ctxs) assertFalse(AutomixAxisSelector.eligible(a, c), "${a.describe()} must be banned")
         }
     }
@@ -232,6 +240,27 @@ class AutomixAxisSelectorTest {
         assertFalse(ok(VolumeMode.OVERLAP_CUT_OUT_BAR_BEFORE, EqMode.CENTER_BASS_SWAP, inputs(fadeMs = 8000L)))
         // No analysis: no grid, so the center cut has nothing to snap to and is not offered.
         assertFalse(ok(VolumeMode.CENTER_CUT, EqMode.QUICK_BASS_CUT, inputs(fadeMs = 8000L, base = null, outGrid = null, inGrid = null, out = null, inc = null)))
+    }
+
+    @Test
+    fun `highpass sweeps need the window length of their lowpass twins`() {
+        fun ok(f: FilterMode, ctx: SelectorInputs, e: EqMode = EqMode.NONE) =
+            AutomixAxisSelector.eligible(ResolvedAxes(VolumeMode.SMOOTH_CROSSFADE, e, f, EffectMode.NONE), ctx)
+        val mid = inputs(fadeMs = 3000L)
+        for (f in listOf(FilterMode.HIGHPASS_IN, FilterMode.HIGHPASS_OUT, FilterMode.HIGHPASS_HALF_OUT)) {
+            assertTrue(ok(f, mid, EqMode.BASS_FADE_OUT), f.name)
+            assertFalse(ok(f, inputs(fadeMs = 2000L), EqMode.BASS_FADE_OUT), f.name)
+        }
+        for (f in listOf(FilterMode.HIGHPASS_IN_HIGHPASS_OUT, FilterMode.HIGHPASS_IN_LOWPASS_OUT)) {
+            assertFalse(ok(f, mid, EqMode.BASS_FADE_OUT), f.name)
+            assertTrue(ok(f, inputs(fadeMs = 4000L), EqMode.BASS_FADE_OUT), f.name)
+        }
+        // The bass-safe pairings: incoming high-pass keeps the late swap, outgoing high-pass keeps the early one.
+        assertTrue(ok(FilterMode.HIGHPASS_IN, inputs(), EqMode.END_BASS_SWAP))
+        assertFalse(ok(FilterMode.HIGHPASS_IN, inputs(), EqMode.START_BASS_SWAP))
+        assertTrue(ok(FilterMode.HIGHPASS_OUT, inputs(), EqMode.START_BASS_SWAP))
+        assertFalse(ok(FilterMode.HIGHPASS_OUT, inputs(), EqMode.CENTER_BASS_SWAP))
+        assertFalse(ok(FilterMode.HIGHPASS_IN_HIGHPASS_OUT, inputs(), EqMode.END_BASS_SWAP))
     }
 
     @Test

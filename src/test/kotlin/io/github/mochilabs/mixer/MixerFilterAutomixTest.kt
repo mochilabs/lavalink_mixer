@@ -96,7 +96,7 @@ class MixerFilterAutomixTest {
     }
 
     @Test
-    fun `the new volume and eq modes render without steps or overs and never leave a hole`() {
+    fun `the new volume, eq and filter modes render without steps or overs and never leave a hole`() {
         val cases = listOf(
             axes(v = VolumeMode.CENTER_CUT, e = EqMode.START_BASS_SWAP),
             axes(v = VolumeMode.LINEAR_CROSSFADE, e = EqMode.NONE),
@@ -104,6 +104,11 @@ class MixerFilterAutomixTest {
             axes(v = VolumeMode.FADE_IN_CUT_OUT_BAR_BEFORE, e = EqMode.LONG_BASS_CUT),
             axes(v = VolumeMode.OVERLAP_CUT_OUT_BAR_BEFORE, e = EqMode.BASS_FADE_OUT),
             axes(v = VolumeMode.FADE_IN_CUT_OUT_BAR_BEFORE, e = EqMode.CENTER_BASS_SWAP, x = EffectMode.REVERB_CUT_END),
+            axes(e = EqMode.NONE, f = FilterMode.HIGHPASS_IN),
+            axes(e = EqMode.START_BASS_SWAP, f = FilterMode.HIGHPASS_OUT),
+            axes(e = EqMode.START_BASS_SWAP, f = FilterMode.HIGHPASS_HALF_OUT),
+            axes(e = EqMode.BASS_FADE_OUT, f = FilterMode.HIGHPASS_IN_HIGHPASS_OUT),
+            axes(e = EqMode.END_BASS_SWAP, f = FilterMode.HIGHPASS_IN_LOWPASS_OUT),
         )
         for ((i, a) in cases.withIndex()) {
             val m = mixer(9310L + i)

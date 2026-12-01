@@ -35,6 +35,7 @@ internal object AutomixRecipeBuilder {
     private const val LOWPASS_FLOOR_HZ = 220f
     private const val BYPASS_HZ = 20_000f
     private const val HIGHPASS_OUT_HZ = 4_500f
+    private const val HIGHPASS_HALF_HZ = 1_000f
     private const val MIN_HZ = 20f
     private const val REVERB_RT60_SEC = 2.0f
     private const val REVERB_TAIL_SEC = 2.5
@@ -263,6 +264,17 @@ internal object AutomixRecipeBuilder {
             FilterMode.LOWPASS_IN_HIGHPASS_OUT -> {
                 sweep(out, ob, FilterType.HIGH_PASS, f, MIN_HZ, HIGHPASS_OUT_HZ)
                 sweep(out, ib, FilterType.LOW_PASS, f, LOWPASS_FLOOR_HZ, BYPASS_HZ)
+            }
+            FilterMode.HIGHPASS_IN -> sweep(out, ib, FilterType.HIGH_PASS, f, HIGHPASS_OUT_HZ, MIN_HZ)
+            FilterMode.HIGHPASS_OUT -> sweep(out, ob, FilterType.HIGH_PASS, f, MIN_HZ, HIGHPASS_OUT_HZ)
+            FilterMode.HIGHPASS_HALF_OUT -> sweep(out, ob, FilterType.HIGH_PASS, f, MIN_HZ, HIGHPASS_HALF_HZ)
+            FilterMode.HIGHPASS_IN_HIGHPASS_OUT -> {
+                sweep(out, ob, FilterType.HIGH_PASS, f, MIN_HZ, HIGHPASS_OUT_HZ)
+                sweep(out, ib, FilterType.HIGH_PASS, f, HIGHPASS_OUT_HZ, MIN_HZ)
+            }
+            FilterMode.HIGHPASS_IN_LOWPASS_OUT -> {
+                sweep(out, ob, FilterType.LOW_PASS, f, BYPASS_HZ, LOWPASS_FLOOR_HZ)
+                sweep(out, ib, FilterType.HIGH_PASS, f, HIGHPASS_OUT_HZ, MIN_HZ)
             }
         }
     }

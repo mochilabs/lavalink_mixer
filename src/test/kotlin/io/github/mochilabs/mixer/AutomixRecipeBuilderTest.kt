@@ -217,6 +217,35 @@ class AutomixRecipeBuilderTest {
     }
 
     @Test
+    fun `highpass modes sweep the right track on a log scale and hold the end value`() {
+        val mid = f / 2
+        fun hz(r: TransitionRecipe, t: TrackTarget) = r.filterCutoffHz(t, mid)
+        val inOnly = build(axes(e = EqMode.NONE, fi = FilterMode.HIGHPASS_IN))
+        assertEquals(Math.sqrt(4_500.0 * 20.0).toFloat(), hz(inOnly, TrackTarget.INCOMING), 2f)
+        assertTrue(hz(inOnly, TrackTarget.OUTGOING).isNaN())
+        assertEquals(20f, inOnly.filterCutoffHz(TrackTarget.INCOMING, f + 5000L))
+        assertEquals(FilterType.HIGH_PASS, inOnly.filterTypeOf(TrackTarget.INCOMING))
+        val outOnly = build(axes(e = EqMode.NONE, fi = FilterMode.HIGHPASS_OUT))
+        assertEquals(Math.sqrt(20.0 * 4_500.0).toFloat(), hz(outOnly, TrackTarget.OUTGOING), 2f)
+        assertEquals(4_500f, outOnly.filterCutoffHz(TrackTarget.OUTGOING, f))
+        assertTrue(hz(outOnly, TrackTarget.INCOMING).isNaN())
+        val half = build(axes(e = EqMode.NONE, fi = FilterMode.HIGHPASS_HALF_OUT))
+        assertEquals(1_000f, half.filterCutoffHz(TrackTarget.OUTGOING, f))
+        assertEquals(FilterType.HIGH_PASS, half.filterTypeOf(TrackTarget.OUTGOING))
+        val both = build(axes(e = EqMode.NONE, fi = FilterMode.HIGHPASS_IN_HIGHPASS_OUT))
+        assertEquals(FilterType.HIGH_PASS, both.filterTypeOf(TrackTarget.OUTGOING))
+        assertEquals(FilterType.HIGH_PASS, both.filterTypeOf(TrackTarget.INCOMING))
+        val mixed = build(axes(e = EqMode.NONE, fi = FilterMode.HIGHPASS_IN_LOWPASS_OUT))
+        assertEquals(FilterType.LOW_PASS, mixed.filterTypeOf(TrackTarget.OUTGOING))
+        assertEquals(FilterType.HIGH_PASS, mixed.filterTypeOf(TrackTarget.INCOMING))
+        assertEquals(220f, mixed.filterCutoffHz(TrackTarget.OUTGOING, f))
+        assertEquals(20f, mixed.filterCutoffHz(TrackTarget.INCOMING, f))
+        // The bass of a high-passed track is gone once the cutoff passes about 100 Hz: later than a quarter of the window.
+        val gone = (0..100).first { hz(outOnly, TrackTarget.OUTGOING).let { _ -> outOnly.filterCutoffHz(TrackTarget.OUTGOING, f * it / 100) > 100f } }
+        assertTrue(gone in 25..35, "outgoing bass gone at $gone%")
+    }
+
+    @Test
     fun `reverb effects send from the outgoing track and bound the tail`() {
         val center = build(axes(x = EffectMode.REVERB_OUT_CENTER))
         assertEquals(0f, center.effectSendAt((f * 0.29).toLong()))

@@ -214,3 +214,11 @@
 - `cutInFadeOut`의 `rising` 점수를 0.1에서 0.25로 올렸다. 새 모드가 생기며 이 모드가 한 번도 선택되지 않았다.
 - 선택기 반복 패널티 테스트의 "서로 다른 조합 3개 이상"을 "2개 이상, 볼륨이 한 번은 바뀜"으로 완화했다. 박자 동기 쌍에서 `overlap`과 `overlapCutOutBarBefore`가 번갈아 나오고, 필터·EQ는 짝 축 때문에 가까운 대안이 없어 그대로 남는다(패널티가 "한 축만 바꿨을 때" 기준이라서).
 - `GuildMixer.forcedAxesForTest`: 데모 렌더 전용 축 강제 장치. 프로덕션 경로는 null일 때 그대로다.
+
+### 2단계 (HPF 필터 5종)
+
+- 4절의 저음 구멍 표를 로그 스윕 수치로 다시 계산해 넓혔다. 4500→20Hz 스윕은 약 0.67F에야 100Hz 아래로 내려오고(incoming 저음 도착), 20→4500Hz는 약 0.3F에 100Hz를 넘는다(outgoing 저음 퇴장, `highpassHalfOut`은 약 0.41F).
+  - incoming HPF(`highpassIn`, `highpassInHighpassOut`, `highpassInLowpassOut`): EQ는 `endBassSwap`, `none`, `bassFadeOut`만 허용. 볼륨은 `centerCut`, `fadeInFastOut`, `fadeInFadeOut`과 금지(outgoing이 0.67F 전에 사라짐).
+  - outgoing HPF(`highpassOut`, `highpassHalfOut`, `highpassInHighpassOut`): `centerBassSwap`, `endBassSwap`, `threeBandFade`와 금지. 계획의 "end만 금지"에서 `centerBassSwap`을 더했다(0.3F~0.485F 저음 공백).
+  - `highpassInHighpassOut`은 두 규칙의 교집합이라 EQ가 `none`과 `bassFadeOut`뿐이다. 이 모드는 중간 저음이 비는 것이 본래 소리다.
+- 점수: `highpassIn`은 `rising`, `highpassOut`은 `falling`, `highpassHalfOut`은 `falling` 또는 박자 불확실, `highpassInHighpassOut`은 동기 + F ≥ 6초, `highpassInLowpassOut`은 키 충돌(두 곡이 다른 대역에 놓임).

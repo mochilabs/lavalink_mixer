@@ -64,7 +64,7 @@ class AutomixAxisSelectorTest {
             val a = sel.axes
             assertTrue(AutomixAxisSelector.eligible(a, ctx), "ineligible ${a.describe()} for $ctx")
             if (a.effect.isCutEnd) {
-                assertTrue(a.volume in setOf(VolumeMode.FADE_IN_CUT_OUT, VolumeMode.CUT_IN_FADE_OUT, VolumeMode.SMOOTH_CROSSFADE), a.describe())
+                assertTrue(a.volume !in setOf(VolumeMode.OVERLAP, VolumeMode.FADE_IN_FADE_OUT, VolumeMode.CENTER_CUT), a.describe())
             }
             assertFalse(a.volume == VolumeMode.FADE_IN_FADE_OUT && a.effect in setOf(EffectMode.REVERB_OUT_END, EffectMode.REVERB_OUT_CENTER), a.describe())
             assertFalse(a.eq == EqMode.THREE_BAND_FADE && a.filter in setOf(
@@ -83,7 +83,15 @@ class AutomixAxisSelectorTest {
                 (a.volume == VolumeMode.FADE_IN_FADE_OUT && a.effect in setOf(EffectMode.REVERB_OUT_END, EffectMode.REVERB_OUT_CENTER)) ||
                 (a.eq == EqMode.THREE_BAND_FADE && a.filter in setOf(
                     FilterMode.LOWPASS_IN, FilterMode.LOWPASS_IN_LOWPASS_OUT, FilterMode.LOWPASS_IN_HIGHPASS_OUT,
-                ))
+                )) ||
+                // Bass holes: the outgoing track is gone before the incoming bass arrives.
+                (a.volume == VolumeMode.CENTER_CUT && a.effect != EffectMode.NONE) ||
+                (a.volume == VolumeMode.CENTER_CUT && a.eq in setOf(EqMode.END_BASS_SWAP, EqMode.THREE_BAND_FADE)) ||
+                (a.volume == VolumeMode.FADE_IN_FAST_OUT && a.eq in setOf(
+                    EqMode.CENTER_BASS_SWAP, EqMode.END_BASS_SWAP, EqMode.THREE_BAND_FADE,
+                )) ||
+                (a.eq == EqMode.THREE_BAND_FADE && a.volume !in setOf(VolumeMode.SMOOTH_CROSSFADE, VolumeMode.OVERLAP)) ||
+                (a.eq == EqMode.NONE && a.volume.isOverlapping)
             if (banned) for (c in ctxs) assertFalse(AutomixAxisSelector.eligible(a, c), "${a.describe()} must be banned")
         }
     }
@@ -134,7 +142,7 @@ class AutomixAxisSelectorTest {
         )
         val a = AutomixAxisSelector.select(ctx, none, seed = 1).axes
         assertTrue(a.effect.isCutEnd, a.describe())
-        assertTrue(a.volume in setOf(VolumeMode.FADE_IN_CUT_OUT, VolumeMode.CUT_IN_FADE_OUT, VolumeMode.SMOOTH_CROSSFADE), a.describe())
+        assertTrue(a.volume !in setOf(VolumeMode.OVERLAP, VolumeMode.FADE_IN_FADE_OUT, VolumeMode.CENTER_CUT), a.describe())
     }
 
     @Test
@@ -160,7 +168,10 @@ class AutomixAxisSelectorTest {
             seen += a
             history = history.plus(a)
         }
-        assertTrue(seen.size >= 3, "expected variety, got ${seen.map { it.describe() }}")
+        // Two near-equal volume modes (overlap, overlapCutOutBarBefore) swap places; the coupled filter
+        // and EQ choices have no close alternative on their own, so they may stay put.
+        assertTrue(seen.size >= 2, "expected variety, got ${seen.map { it.describe() }}")
+        assertTrue(seen.map { it.volume }.toSet().size >= 2, "volume never rotated")
     }
 
     @Test
@@ -187,7 +198,7 @@ class AutomixAxisSelectorTest {
     }
 
     @Test
-    fun `every one of the twenty modes gets selected somewhere`() {
+    fun `every mode gets selected somewhere`() {
         val seen = mutableSetOf<Any>()
         for (ctx in situations()) {
             var history = none
@@ -199,6 +210,38 @@ class AutomixAxisSelectorTest {
         }
         val missing = (VolumeMode.entries + EqMode.entries + FilterMode.entries + EffectMode.entries).filter { it !in seen }
         assertTrue(missing.isEmpty(), "never selected: $missing")
+    }
+
+    @Test
+    fun `new volume and eq modes have gates tied to window length and tempo`() {
+        fun ok(v: VolumeMode, e: EqMode, ctx: SelectorInputs) =
+            AutomixAxisSelector.eligible(ResolvedAxes(v, e, FilterMode.NONE, EffectMode.NONE), ctx)
+        val short = inputs(fadeMs = 1000L)
+        for (v in listOf(VolumeMode.CENTER_CUT, VolumeMode.FADE_IN_FAST_OUT)) assertFalse(ok(v, EqMode.QUICK_BASS_CUT, short), v.name)
+        assertFalse(ok(VolumeMode.SMOOTH_CROSSFADE, EqMode.NONE, short))
+        assertFalse(ok(VolumeMode.SMOOTH_CROSSFADE, EqMode.LONG_BASS_CUT, short))
+        assertTrue(ok(VolumeMode.LINEAR_CROSSFADE, EqMode.QUICK_BASS_CUT, short))
+        // 120 bpm: a bar is 2 s, so the bar cut needs 4 s and a sure beat.
+        assertFalse(ok(VolumeMode.FADE_IN_CUT_OUT_BAR_BEFORE, EqMode.QUICK_BASS_CUT, inputs(fadeMs = 3500L)))
+        assertTrue(ok(VolumeMode.FADE_IN_CUT_OUT_BAR_BEFORE, EqMode.QUICK_BASS_CUT, inputs(fadeMs = 4000L)))
+        assertFalse(ok(VolumeMode.FADE_IN_CUT_OUT_BAR_BEFORE, EqMode.QUICK_BASS_CUT, inputs(fadeMs = 8000L, outGrid = grid(conf = 0.2f))))
+        // Overlap with a bar cut also needs a synced pair without a key clash.
+        val synced = inputs(fadeMs = 8000L, base = TransitionStrategy.BEATMATCHED_BLEND)
+        assertTrue(ok(VolumeMode.OVERLAP_CUT_OUT_BAR_BEFORE, EqMode.CENTER_BASS_SWAP, synced))
+        assertFalse(ok(VolumeMode.OVERLAP_CUT_OUT_BAR_BEFORE, EqMode.NONE, synced), "two full tracks need an EQ")
+        assertFalse(ok(VolumeMode.OVERLAP_CUT_OUT_BAR_BEFORE, EqMode.CENTER_BASS_SWAP, inputs(fadeMs = 8000L)))
+        // No analysis: no grid, so the center cut has nothing to snap to and is not offered.
+        assertFalse(ok(VolumeMode.CENTER_CUT, EqMode.QUICK_BASS_CUT, inputs(fadeMs = 8000L, base = null, outGrid = null, inGrid = null, out = null, inc = null)))
+    }
+
+    @Test
+    fun `selection always comes from the eligible set`() {
+        for (ctx in situations()) {
+            val sel = AutomixAxisSelector.select(ctx, none, seed = 11)
+            val best = allAxes().filter { AutomixAxisSelector.eligible(it, ctx) }
+            assertTrue(best.isNotEmpty())
+            assertTrue(sel.axes in best, "${sel.axes.describe()} not eligible for $ctx")
+        }
     }
 
     @Test

@@ -159,12 +159,12 @@ The planner below decides the window, whether the tracks can be tempo-synced, an
 
 | Axis | Modes (wire values) |
 | --- | --- |
-| Volume | `smoothCrossfade`, `overlap`, `fadeInFadeOut`, `cutInFadeOut`, `fadeInCutOut` |
-| EQ | `centerBassSwap`, `endBassSwap`, `startBassSwap`, `threeBandFade`, `quickBassCut` |
+| Volume | `smoothCrossfade`, `overlap`, `fadeInFadeOut`, `cutInFadeOut`, `fadeInCutOut`, `centerCut`, `linearCrossfade`, `fadeInFastOut`, `fadeInCutOutBarBefore`, `overlapCutOutBarBefore` |
+| EQ | `centerBassSwap`, `endBassSwap`, `startBassSwap`, `threeBandFade`, `quickBassCut`, `none`, `longBassCut`, `bassFadeOut` |
 | Filter | `none`, `lowpassOut`, `lowpassIn`, `lowpassInLowpassOut`, `lowpassInHighpassOut` |
 | Effect | `none`, `reverbOutCenter`, `reverbCutEnd`, `reverbOutEnd`, `echoHalfCutEnd` |
 
-Longer windows unlock more modes (EQ modes need 2.5 s, three-band fades and dual sweeps 3.5 s, and a window under 2.5 s only gets `quickBassCut`). Some combinations are never chosen, for example a cut-end effect with the `overlap` volume mode, or `threeBandFade` with a low-pass on the incoming track. Each axis remembers the last few picks in the guild, so a repeat is penalized only when a nearly-as-good alternative exists. The choice is fixed once per track pair, so the poll loop cannot reshuffle it. `DOWNBEAT_CUT` keeps its 10 ms bar-line cut and reports `fadeInCutOut` / `quickBassCut` / `none` / `none`.
+Longer windows unlock more modes (every EQ mode except `quickBassCut` needs 2.5 s, three-band fades and dual sweeps 3.5 s, and a window under 2.5 s only gets `quickBassCut`). `centerCut`, `fadeInCutOutBarBefore`, and `overlapCutOutBarBefore` cut the outgoing track once (mid-window, or one bar before the end); when a cut-end effect also asks for a cut, the earlier one wins. Some combinations are never chosen, for example a cut-end effect with the `overlap` volume mode, `centerCut` with any effect, or `threeBandFade` with a low-pass on the incoming track. Each axis remembers the last few picks in the guild, so a repeat is penalized only when a nearly-as-good alternative exists. The choice is fixed once per track pair, so the poll loop cannot reshuffle it. `DOWNBEAT_CUT` keeps its 10 ms bar-line cut and reports `fadeInCutOut` / `quickBassCut` / `none` / `none`.
 
 Reverb and echo tails keep ringing across the handoff to the incoming track and stop when the track changes, playback stops, or the overlap aborts. The `overlapStart` event and the Lavalink log line for each crossfade name the chosen axes and the inputs behind them.
 

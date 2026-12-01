@@ -25,6 +25,13 @@ internal object AutomixRecipeBuilder {
     private const val QUICK_CUT_RAMP = 384
     private const val SWAP_LOW = 0.1
     private const val SWAP_HIGH = 0.9
+    private const val CENTER_CUT_AT = 0.5
+    private const val CENTER_CUT_MIN = 0.35
+    private const val CENTER_CUT_MAX = 0.65
+    private const val FAST_OUT_END = 0.25
+    private const val LONG_CUT_AT = 0.05
+    private const val LONG_CUT_END = 0.25
+    private const val BEATS_PER_BAR = 4
     private const val LOWPASS_FLOOR_HZ = 220f
     private const val BYPASS_HZ = 20_000f
     private const val HIGHPASS_OUT_HZ = 4_500f
@@ -43,17 +50,47 @@ internal object AutomixRecipeBuilder {
         EqMode.CENTER_BASS_SWAP -> 0.485
         EqMode.END_BASS_SWAP -> 0.80
         EqMode.START_BASS_SWAP -> 0.20
-        EqMode.THREE_BAND_FADE, EqMode.QUICK_BASS_CUT -> 0.5
+        else -> 0.5
     }
+
+    /** True for the modes that pick a bass swap point; the others have no swap, so mid-window stands in for it. */
+    private fun hasSwap(eq: EqMode): Boolean =
+        eq == EqMode.CENTER_BASS_SWAP || eq == EqMode.END_BASS_SWAP || eq == EqMode.START_BASS_SWAP
 
     fun swapRampSamples(fadeSamples: Long): Int =
         (fadeSamples * SWAP_RAMP_FRACTION).roundToInt().coerceIn(SWAP_MIN_RAMP, SWAP_MAX_RAMP)
 
-    /** Sample where the outgoing dry signal is cut for `*CutEnd` effects, else null. */
-    fun dryCutSample(fadeSamples: Long, effect: EffectMode): Long? = when (effect) {
+    private fun effectCutSample(fadeSamples: Long, effect: EffectMode): Long? = when (effect) {
         EffectMode.REVERB_CUT_END -> (fadeSamples * CUT_END_REVERB).roundToLong()
         EffectMode.ECHO_HALF_CUT_END -> (fadeSamples * CUT_END_ECHO).roundToLong()
         else -> null
+    }
+
+    private fun centerCutSample(f: Long, bar: Double?): Long {
+        val default = (f * CENTER_CUT_AT).roundToLong()
+        if (bar == null || bar <= 0.0) return default
+        val snapped = ((default / bar).roundToLong() * bar).roundToLong()
+        return if (snapped < (f * CENTER_CUT_MIN).roundToLong() || snapped > (f * CENTER_CUT_MAX).roundToLong()) default else snapped
+    }
+
+    /**
+     * The one sample where the outgoing dry signal is cut, or null when it plays to the end of the window.
+     * A volume cut and a cut-end effect may both ask for one; the earlier wins, and the bass swap,
+     * the cut-in, and the effect send all follow it.
+     */
+    fun outgoingCutSample(fadeSamples: Long, axes: ResolvedAxes, beatPeriodSamples: Double?): Long? {
+        val f = fadeSamples
+        val bar = (beatPeriodSamples?.takeIf { it > 0.0 } ?: ECHO_FALLBACK_BEAT) * BEATS_PER_BAR
+        val last = (f - CUT_RAMP_SAMPLES).coerceAtLeast(1L)
+        val volumeCut = when (axes.volume) {
+            VolumeMode.FADE_IN_CUT_OUT -> last
+            VolumeMode.CENTER_CUT -> centerCutSample(f, beatPeriodSamples?.takeIf { it > 0.0 }?.times(BEATS_PER_BAR))
+            VolumeMode.FADE_IN_CUT_OUT_BAR_BEFORE, VolumeMode.OVERLAP_CUT_OUT_BAR_BEFORE ->
+                (f - bar.roundToLong()).coerceIn(f / 2, last)
+            else -> null
+        }
+        val effectCut = effectCutSample(f, axes.effect)
+        return if (volumeCut != null && effectCut != null) min(volumeCut, effectCut) else volumeCut ?: effectCut
     }
 
     /**
@@ -68,14 +105,14 @@ internal object AutomixRecipeBuilder {
         beatPeriodSamples: Double?,
     ): TransitionRecipe {
         val f = fadeSamples.coerceAtLeast(1L)
-        val dryCut = dryCutSample(f, axes.effect)
+        val dryCut = outgoingCutSample(f, axes, beatPeriodSamples)
         val swapRamp = swapRampSamples(f)
-        val w = swapPoint(f, axes.eq, swapHint, beatPeriodSamples, dryCut, swapRamp)
+        val w = swapPoint(f, axes, swapHint, beatPeriodSamples, dryCut, swapRamp)
         val list = ArrayList<ParamAutomation>(32)
         addVolume(list, f, axes, w, dryCut, swapRamp)
         addEq(list, f, axes.eq, w, swapRamp)
         addFilter(list, f, axes.filter)
-        val effect = addEffect(list, f, axes.effect, beatPeriodSamples)
+        val effect = addEffect(list, f, axes.effect, beatPeriodSamples, dryCut)
         return base.copy(
             automations = list,
             fadeSamples = f,
@@ -84,13 +121,16 @@ internal object AutomixRecipeBuilder {
         )
     }
 
-    private fun swapPoint(f: Long, eq: EqMode, hint: Long?, beat: Double?, dryCut: Long?, swapRamp: Int): Long {
+    private fun swapPoint(f: Long, axes: ResolvedAxes, hint: Long?, beat: Double?, dryCut: Long?, swapRamp: Int): Long {
+        val eq = axes.eq
         val default = (f * defaultSwap(eq)).roundToLong()
         val lo = (f * SWAP_LOW).roundToLong()
         val hi = (f * SWAP_HIGH).roundToLong()
         var w = hint ?: if (beat != null && beat > 0.0) ((default / beat).roundToLong() * beat).roundToLong() else default
         if (w < lo || w > hi) w = default
         if (dryCut != null) w = min(w, dryCut - swapRamp)
+        // The outgoing track is gone by FAST_OUT_END, so the incoming bass has to be in by then.
+        if (axes.volume == VolumeMode.FADE_IN_FAST_OUT) w = min(w, (f * FAST_OUT_END).roundToLong() - swapRamp)
         return w.coerceAtLeast(0L)
     }
 
@@ -130,24 +170,37 @@ internal object AutomixRecipeBuilder {
                 out += ParamAutomation.VolumeRamp(ib, 0L, f, 1f, 1f, lin)
                 // The cut-in lines up with the bass swap (or the effect cut) so unsynced tracks do not
                 // sit on top of each other for the whole window.
-                var c = if (axes.eq == EqMode.QUICK_BASS_CUT || threeBand) f / 2 else w
+                var c = if (hasSwap(axes.eq)) w else f / 2
                 if (dryCut != null) c = min(c, dryCut - swapRamp)
                 out += ParamAutomation.CutIn(ib, c.coerceAtLeast(0L))
             }
-            VolumeMode.FADE_IN_CUT_OUT -> {
+            VolumeMode.FADE_IN_CUT_OUT, VolumeMode.FADE_IN_CUT_OUT_BAR_BEFORE -> {
                 val k = (dryCut ?: (f - CUT_RAMP_SAMPLES)).coerceAtLeast(1L)
                 out += ParamAutomation.VolumeRamp(ob, 0L, f, 1f, 1f, lin)
                 out += ParamAutomation.VolumeRamp(ib, 0L, k, 0f, 1f, s)
                 out += ParamAutomation.VolumeRamp(ib, k, f, 1f, 1f, lin)
             }
+            VolumeMode.OVERLAP_CUT_OUT_BAR_BEFORE -> {
+                out += ParamAutomation.VolumeRamp(ob, 0L, f, 1f, 1f, lin)
+                out += ParamAutomation.VolumeRamp(ib, 0L, f / 4, 0f, 1f, s)
+                out += ParamAutomation.VolumeRamp(ib, f / 4, f, 1f, 1f, lin)
+            }
+            VolumeMode.CENTER_CUT -> {
+                out += ParamAutomation.VolumeRamp(ob, 0L, f, 1f, 1f, lin)
+                out += ParamAutomation.VolumeRamp(ib, 0L, f, 1f, 1f, lin)
+                out += ParamAutomation.CutIn(ib, (dryCut ?: (f / 2)).coerceAtLeast(0L))
+            }
+            VolumeMode.LINEAR_CROSSFADE -> {
+                out += ParamAutomation.VolumeRamp(ob, 0L, f, 1f, 0f, lin)
+                out += ParamAutomation.VolumeRamp(ib, 0L, f, 0f, 1f, lin)
+            }
+            VolumeMode.FADE_IN_FAST_OUT -> {
+                out += ParamAutomation.VolumeRamp(ob, 0L, f / 4, 1f, 0f, ep)
+                out += ParamAutomation.VolumeRamp(ib, 0L, f, 0f, 1f, s)
+            }
         }
-        // One outgoing cut: at the effect's dry-cut point for *CutEnd effects (fadeInCutOut's k is the same
-        // point), otherwise only fadeInCutOut cuts, just before the window ends.
-        if (dryCut != null) {
-            out += ParamAutomation.DryCut(dryCut)
-        } else if (axes.volume == VolumeMode.FADE_IN_CUT_OUT) {
-            out += ParamAutomation.DryCut((f - CUT_RAMP_SAMPLES).coerceAtLeast(1L))
-        }
+        // One outgoing cut, at the earlier of the volume mode's and the effect's cut point.
+        if (dryCut != null) out += ParamAutomation.DryCut(dryCut)
     }
 
     private fun addEq(out: MutableList<ParamAutomation>, f: Long, eq: EqMode, w: Long, swapRamp: Int) {
@@ -177,6 +230,12 @@ internal object AutomixRecipeBuilder {
                 val at = (f * QUICK_CUT_AT).roundToLong()
                 out += ParamAutomation.EqBandRamp(ob, EqBand.LOW, at, min(at + QUICK_CUT_RAMP, f), 1f, 0f, ep)
             }
+            EqMode.NONE -> Unit
+            EqMode.LONG_BASS_CUT ->
+                out += ParamAutomation.EqBandRamp(
+                    ob, EqBand.LOW, (f * LONG_CUT_AT).roundToLong(), (f * LONG_CUT_END).roundToLong(), 1f, 0f, ep,
+                )
+            EqMode.BASS_FADE_OUT -> out += ParamAutomation.EqBandRamp(ob, EqBand.LOW, 0L, f, 1f, 0f, ep)
         }
     }
 
@@ -212,7 +271,13 @@ internal object AutomixRecipeBuilder {
         out += ParamAutomation.EffectSend((f * a).roundToLong(), (f * z).roundToLong(), from, to, RampCurve.LINEAR)
     }
 
-    private fun addEffect(out: MutableList<ParamAutomation>, f: Long, effect: EffectMode, beat: Double?): EffectParams? {
+    /** Where a cut-end effect's send peaks: its own point, or earlier when the volume mode cuts first. */
+    private fun sendEnd(f: Long, dryCut: Long?, own: Double): Double =
+        if (dryCut == null) own else min(own, dryCut.toDouble() / f.toDouble())
+
+    private fun addEffect(
+        out: MutableList<ParamAutomation>, f: Long, effect: EffectMode, beat: Double?, dryCut: Long?,
+    ): EffectParams? {
         val reverbTail = (REVERB_TAIL_SEC * SAMPLE_RATE).toInt()
         return when (effect) {
             EffectMode.NONE -> null
@@ -222,8 +287,9 @@ internal object AutomixRecipeBuilder {
                 EffectParams(EffectType.REVERB, 0, 0f, REVERB_RT60_SEC, reverbTail)
             }
             EffectMode.REVERB_CUT_END -> {
-                send(out, f, 0.55, 0.85, 0f, 0.85f)
-                send(out, f, 0.85, 0.87, 0.85f, 0f)
+                val end = sendEnd(f, dryCut, CUT_END_REVERB)
+                send(out, f, end * 0.55 / CUT_END_REVERB, end, 0f, 0.85f)
+                send(out, f, end, min(end + 0.02, 1.0), 0.85f, 0f)
                 EffectParams(EffectType.REVERB, 0, 0f, REVERB_RT60_SEC, reverbTail)
             }
             EffectMode.REVERB_OUT_END -> {
@@ -233,9 +299,10 @@ internal object AutomixRecipeBuilder {
             EffectMode.ECHO_HALF_CUT_END -> {
                 val beatSamples = beat?.takeIf { it > 0.0 } ?: ECHO_FALLBACK_BEAT
                 val delay = (beatSamples / 2.0).roundToInt().coerceIn(ECHO_MIN_DELAY, ECHO_MAX_DELAY)
-                val start = (1.0 - 2.0 * beatSamples / f.toDouble()).coerceIn(0.0, 0.86)
-                send(out, f, start, 0.88, 0f, 0.85f)
-                send(out, f, 0.88, 0.9, 0.85f, 0f)
+                val end = sendEnd(f, dryCut, CUT_END_ECHO)
+                val start = (1.0 - 2.0 * beatSamples / f.toDouble()).coerceIn(0.0, max(end - 0.02, 0.0))
+                send(out, f, start, end, 0f, 0.85f)
+                send(out, f, end, min(end + 0.02, 1.0), 0.85f, 0f)
                 val tail = min(ECHO_REPEATS * delay, ECHO_TAIL_CAP_SEC * SAMPLE_RATE).toInt()
                 EffectParams(EffectType.ECHO_HALF, delay, ECHO_FEEDBACK, 0f, max(tail, delay))
             }

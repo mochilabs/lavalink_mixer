@@ -50,14 +50,28 @@ internal object AutomixAxisSelector {
         VolumeMode.FADE_IN_FADE_OUT -> c.fadeMs >= MID_GATE_MS && (c.clash || !c.sync)
         VolumeMode.CUT_IN_FADE_OUT -> !c.noData && c.fadeMs >= MID_GATE_MS
         VolumeMode.FADE_IN_CUT_OUT -> c.hardEnd || x.isCutEnd
+        VolumeMode.CENTER_CUT -> !c.noData && c.fadeMs >= MID_GATE_MS
+        VolumeMode.LINEAR_CROSSFADE -> true
+        VolumeMode.FADE_IN_FAST_OUT -> c.fadeMs >= MID_GATE_MS
+        VolumeMode.FADE_IN_CUT_OUT_BAR_BEFORE -> c.beatSure && c.fadeMs.toDouble() >= 2.0 * barMs(c)
+        VolumeMode.OVERLAP_CUT_OUT_BAR_BEFORE -> c.sync && !c.clash && c.beatSure &&
+            c.fadeMs >= LONG_GATE_MS && c.fadeMs.toDouble() >= 2.0 * barMs(c)
     }
 
+    private fun barMs(c: SelectorInputs): Double = 4.0 * c.beatMs
+
     private fun eqOk(e: EqMode, c: SelectorInputs, v: VolumeMode): Boolean = when (e) {
-        EqMode.CENTER_BASS_SWAP -> c.fadeMs >= MID_GATE_MS
-        EqMode.END_BASS_SWAP, EqMode.START_BASS_SWAP -> c.fadeMs >= MID_GATE_MS && v != VolumeMode.FADE_IN_FADE_OUT
+        // The swap must land while the outgoing track is still audible, so the early-exit volumes rule out the late swaps.
+        EqMode.CENTER_BASS_SWAP -> c.fadeMs >= MID_GATE_MS && v != VolumeMode.FADE_IN_FAST_OUT
+        EqMode.END_BASS_SWAP -> c.fadeMs >= MID_GATE_MS && v != VolumeMode.FADE_IN_FADE_OUT &&
+            v != VolumeMode.FADE_IN_FAST_OUT && v != VolumeMode.CENTER_CUT
+        EqMode.START_BASS_SWAP -> c.fadeMs >= MID_GATE_MS && v != VolumeMode.FADE_IN_FADE_OUT
         EqMode.THREE_BAND_FADE -> c.fadeMs >= LONG_GATE_MS && !c.clash &&
             (v == VolumeMode.SMOOTH_CROSSFADE || v == VolumeMode.OVERLAP)
         EqMode.QUICK_BASS_CUT -> true
+        // Two full-range tracks held together for most of the window would pile up bass.
+        EqMode.NONE -> c.fadeMs >= MID_GATE_MS && !v.isOverlapping
+        EqMode.LONG_BASS_CUT, EqMode.BASS_FADE_OUT -> c.fadeMs >= MID_GATE_MS
     }
 
     private fun filterOk(f: FilterMode, c: SelectorInputs): Boolean = when (f) {
@@ -89,6 +103,8 @@ internal object AutomixAxisSelector {
             return false
         }
         if (a.eq == EqMode.THREE_BAND_FADE && isLowpassIn(a.filter)) return false
+        // The outgoing track is cut at mid-window, so there is no dry left for an effect to follow.
+        if (a.volume == VolumeMode.CENTER_CUT && a.effect != EffectMode.NONE) return false
         return true
     }
 
@@ -111,12 +127,23 @@ internal object AutomixAxisSelector {
         if (c.clash && v == VolumeMode.FADE_IN_FADE_OUT) s += 0.3f
         if (c.hardEnd && v == VolumeMode.FADE_IN_CUT_OUT) s += 0.3f
         if (c.noData && v == VolumeMode.SMOOTH_CROSSFADE) s += 0.3f
-        if (c.rising && v == VolumeMode.CUT_IN_FADE_OUT) s += 0.1f
+        if (c.rising && v == VolumeMode.CUT_IN_FADE_OUT) s += 0.25f
+        if (c.clash && v == VolumeMode.CENTER_CUT) s += 0.25f
+        if (c.sync && !c.noData && v == VolumeMode.LINEAR_CROSSFADE) s += 0.2f
+        if (c.falling && v == VolumeMode.FADE_IN_FAST_OUT) s += 0.25f
+        if (c.clash && v == VolumeMode.FADE_IN_FAST_OUT) s += 0.1f
+        if (c.hardEnd && v == VolumeMode.FADE_IN_CUT_OUT_BAR_BEFORE) s += 0.25f
+        if (!c.sync && c.beatSure && v == VolumeMode.FADE_IN_CUT_OUT_BAR_BEFORE) s += 0.15f
+        if (c.sync && v == VolumeMode.OVERLAP_CUT_OUT_BAR_BEFORE) s += 0.25f
         return s
     }
 
-    private fun eScore(e: EqMode, c: SelectorInputs): Float {
+    private fun eScore(e: EqMode, v: VolumeMode, c: SelectorInputs): Float {
         var s = 0f
+        // A hard cut hides a bass clash by itself, so there is nothing for the EQ to do.
+        if (e == EqMode.NONE && v.cutsOutgoing) s += 0.3f
+        if (c.clash && e == EqMode.LONG_BASS_CUT) s += 0.2f
+        if (c.falling && e == EqMode.BASS_FADE_OUT) s += 0.2f
         if (e == EqMode.CENTER_BASS_SWAP) s += 0.2f
         if (c.sync && e == EqMode.THREE_BAND_FADE) s += 0.3f
         if (c.sync && e == EqMode.CENTER_BASS_SWAP) s += 0.2f
@@ -154,7 +181,7 @@ internal object AutomixAxisSelector {
     }
 
     private fun rawScore(a: ResolvedAxes, c: SelectorInputs): Float {
-        var s = vScore(a.volume, c) + eScore(a.eq, c) + fScore(a.filter, c) + xScore(a.effect, c)
+        var s = vScore(a.volume, c) + eScore(a.eq, a.volume, c) + fScore(a.filter, c) + xScore(a.effect, c)
         // Using a filter sweep and an effect together is a rare treat, not the default.
         if (a.filter != FilterMode.NONE && a.effect != EffectMode.NONE) s -= DENSITY_PENALTY
         return s
@@ -182,9 +209,17 @@ internal object AutomixAxisSelector {
      */
     fun select(ctx: SelectorInputs, history: AxisHistory, seed: Int): Selection {
         val raw = HashMap<ResolvedAxes, Float>()
-        for (v in V) for (e in E) for (fi in FI) for (x in X) {
-            val a = ResolvedAxes(v, e, fi, x)
-            if (eligible(a, ctx)) raw[a] = rawScore(a, ctx)
+        // Prune on the gates before building a combination; same result as testing every one with [eligible].
+        for (v in V) for (x in X) {
+            if (!volumeOk(v, ctx, x) || !effectOk(x, ctx)) continue
+            for (e in E) {
+                if (!eqOk(e, ctx, v)) continue
+                for (fi in FI) {
+                    if (!filterOk(fi, ctx)) continue
+                    val a = ResolvedAxes(v, e, fi, x)
+                    if (crossOk(a)) raw[a] = rawScore(a, ctx)
+                }
+            }
         }
         // Smooth crossfade + quick bass cut with nothing else is always eligible, so raw is never empty.
         var best: ResolvedAxes? = null

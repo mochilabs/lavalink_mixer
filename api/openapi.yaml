@@ -416,8 +416,8 @@ components:
       type: object
       required: [volume, eq, filter, effect]
       properties:
-        volume: { type: string, enum: [smoothCrossfade, overlap, fadeInFadeOut, cutInFadeOut, fadeInCutOut] }
-        eq: { type: string, enum: [centerBassSwap, endBassSwap, startBassSwap, threeBandFade, quickBassCut] }
+        volume: { type: string, enum: [smoothCrossfade, overlap, fadeInFadeOut, cutInFadeOut, fadeInCutOut, centerCut, linearCrossfade, fadeInFastOut, fadeInCutOutBarBefore, overlapCutOutBarBefore] }
+        eq: { type: string, enum: [centerBassSwap, endBassSwap, startBassSwap, threeBandFade, quickBassCut, none, longBassCut, bassFadeOut] }
         filter: { type: string, enum: [none, lowpassOut, lowpassIn, lowpassInLowpassOut, lowpassInHighpassOut] }
         effect: { type: string, enum: [none, reverbOutCenter, reverbCutEnd, reverbOutEnd, echoHalfCutEnd] }
     CurrentTransition:

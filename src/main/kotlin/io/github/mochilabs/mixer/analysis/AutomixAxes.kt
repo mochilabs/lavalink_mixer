@@ -4,12 +4,20 @@ package io.github.mochilabs.mixer
  * The four independent axes an automix transition combines. [wireName] is the
  * spelling used in events and state.
  */
-enum class VolumeMode(val wireName: String) {
+enum class VolumeMode(val wireName: String, val cutsOutgoing: Boolean = false) {
     SMOOTH_CROSSFADE("smoothCrossfade"),
     OVERLAP("overlap"),
     FADE_IN_FADE_OUT("fadeInFadeOut"),
     CUT_IN_FADE_OUT("cutInFadeOut"),
-    FADE_IN_CUT_OUT("fadeInCutOut"),
+    FADE_IN_CUT_OUT("fadeInCutOut", cutsOutgoing = true),
+    CENTER_CUT("centerCut", cutsOutgoing = true),
+    LINEAR_CROSSFADE("linearCrossfade"),
+    FADE_IN_FAST_OUT("fadeInFastOut"),
+    FADE_IN_CUT_OUT_BAR_BEFORE("fadeInCutOutBarBefore", cutsOutgoing = true),
+    OVERLAP_CUT_OUT_BAR_BEFORE("overlapCutOutBarBefore", cutsOutgoing = true);
+
+    /** Both tracks play at full level for most of the window, so unfiltered bass would pile up. */
+    val isOverlapping: Boolean get() = this == OVERLAP || this == OVERLAP_CUT_OUT_BAR_BEFORE
 }
 
 enum class EqMode(val wireName: String) {
@@ -18,6 +26,9 @@ enum class EqMode(val wireName: String) {
     START_BASS_SWAP("startBassSwap"),
     THREE_BAND_FADE("threeBandFade"),
     QUICK_BASS_CUT("quickBassCut"),
+    NONE("none"),
+    LONG_BASS_CUT("longBassCut"),
+    BASS_FADE_OUT("bassFadeOut"),
 }
 
 enum class FilterMode(val wireName: String) {

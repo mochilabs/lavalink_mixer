@@ -342,6 +342,25 @@ class AutomixAxisSelectorTest {
     }
 
     @Test
+    fun `a choice made before analysis arrived is replaced once it has, then stays fixed`() {
+        val cache = AxisSelectionCache()
+        val key = AxisSelectionCache.Key(track(), track(), 1L)
+        val early = inputs(fadeMs = 8000L, base = null, outGrid = null, inGrid = null, out = null, inc = null)
+        val first = cache.getOrSelectLocked(key, early, none, 1)
+        assertEquals(VolumeMode.SMOOTH_CROSSFADE, first.axes.volume)
+        // The tail grid and features land: an unsynced pair with a sure beat and an abrupt end.
+        val late = inputs(
+            fadeMs = 8000L, base = TransitionStrategy.ABSOLUTE_FALLBACK, outGrid = grid(120f), inGrid = grid(90f),
+            out = feat(0.2f, endRms = 0.19f), inc = feat(0.2f),
+        )
+        val second = cache.getOrSelectLocked(key, late, none, 1)
+        assertNotSame(first, second)
+        assertFalse(late.noData)
+        // Later polls with a slightly different window length keep that choice.
+        repeat(5) { assertSame(second, cache.getOrSelectLocked(key, late.copy(fadeMs = 7900L + it), none.plus(second.axes), it + 3)) }
+    }
+
+    @Test
     fun `cache keys compare tracks by identity and sequence`() {
         val cache = AxisSelectionCache()
         val a = track()

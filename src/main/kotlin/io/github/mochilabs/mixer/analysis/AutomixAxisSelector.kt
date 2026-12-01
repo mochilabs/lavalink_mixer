@@ -22,6 +22,15 @@ internal data class SelectorInputs(
     val beatSure: Boolean = (outGrid?.bpmConfidence ?: 0f) >= 0.5f
     val noData: Boolean = outGrid == null && inGrid == null && outFeat == null && inFeat == null
     val beatMs: Double = outGrid?.periodMs ?: 0.0
+
+    /**
+     * True when [other] describes the same situation as far as the choice goes: the same flags, not the
+     * same numbers. The window length is left out on purpose (each poll replans it); a change in what
+     * analysis knows, such as the tail grid landing after the first poll, is not.
+     */
+    fun sameSituation(other: SelectorInputs): Boolean =
+        sync == other.sync && clash == other.clash && rising == other.rising && falling == other.falling &&
+            hardEnd == other.hardEnd && beatSure == other.beatSure && noData == other.noData
 }
 
 internal object AutomixAxisSelector {

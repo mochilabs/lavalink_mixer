@@ -467,10 +467,14 @@ major/minor estimates with heuristic confidence, not calibrated whole-song label
 `AdaptiveTransitionPlanner` is the single planner for transitions. It consumes
 `ExtendedBeatGrid` (with downbeat and merged phrase confidence) and `TransitionFeatures`,
 generating a declarative `TransitionRecipe` and deriving the phase-snapped `CrossfadePlan`
-from that recipe. `CrossfadePlan.overlapMs` controls gain fading; `recoveryMs` reserves
-an incoming-only speed recovery inside the total window: at least four outgoing beats,
-plus about 300 ms per 1% of tempo change (`recoveryMsFor`). A tight window shrinks it to fit a
-2-beat fade, but not below 500 ms or 200 ms per 1%. `TempoEnvelope` runs on projected
+from that recipe. A beat-synced recipe has three zones on the outgoing track:
+Zone 1 (`preLeadMs`, the mix window before Deck B dequeues), Zone 2 (`overlapMs`, the
+gain fade from `bStartMs` to `aEndMs`), and Zone 3 (`postTailMs`, the handoff tail).
+`recoveryMs` is the incoming-only speed recovery that lives in Zone 3, after the overlap,
+so it does not shorten the fade: at least four outgoing beats, plus about 300 ms per 1%
+of tempo change (`recoveryMsFor`). A tight window shrinks it to fit a
+2-beat fade, but not below 500 ms or 200 ms per 1%. Late prefill shifts the start by
+whole outgoing steps instead of compressing the recipe timeline. `TempoEnvelope` runs on projected
 output sample coordinates in the secondary producer, so decoding ahead does not shift
 its schedule. Keeping the native delegate alive at unity avoids discarding its tail.
 The default delegate is `LinkedTimescaleFilter`: one SoundTouch instance created with

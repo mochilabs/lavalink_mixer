@@ -98,26 +98,21 @@ internal class CrossfadeEngine(
         activeRecipe = recipe
         xfadeActive = (recipe != null)
         xfadeStartSample = startSample
+        xfadeBStartSample = if (recipe != null) startSample + recipe.subDequeueOffsetSamples else startSample
+        xfadeAEndSample = if (recipe != null) startSample + recipe.aEndRecipeSample else endSample
         xfadeEndSample = endSample
-        xfadeFadeEndSample = endSample
+        xfadeFadeEndSample = xfadeAEndSample
     }
     val currentXfadeSample: Long get() = xfadeRecipeSampleAt(host.chainPosSamples)
 
     /**
-     * Maps a chain position to the recipe timeline. When the overlap started late
-     * (slow arm/prefill), the recipe is compressed into the remaining window so
-     * the outgoing gain still reaches zero at the fixed handoff instead of
-     * cutting abruptly while the outgoing track is still audible.
+     * Maps a chain position to the recipe timeline without linear time compression,
+     * preserving exact beat/bar alignment of swaps, cuts, and tempo recovery.
      */
     fun xfadeRecipeSampleAt(chainSample: Long): Long {
         val start = xfadeStartSample
         if (start < 0L) return 0L
-        val elapsed = (chainSample - start).coerceAtLeast(0L)
-        val recipe = activeRecipe ?: return elapsed
-        val window = xfadeEndSample - start
-        val total = recipe.totalSamples
-        if (window <= 0L || total <= window) return elapsed
-        return (elapsed.toDouble() * total / window).toLong()
+        return (chainSample - start).coerceAtLeast(0L)
     }
 
     /** Fence of the overlap being prepared on the action worker, if any. */
@@ -168,6 +163,12 @@ internal class CrossfadeEngine(
      */
     @Volatile var xfadeStartSample: Long = -1L
         private set
+    /** Main-chain sample where Deck B begins dequeuing from [SiphonQueue] (`subDeck` sample 0). */
+    @Volatile var xfadeBStartSample: Long = -1L
+        private set
+    /** Main-chain sample where Zone 2 ends and Deck A dry reaches 0. */
+    @Volatile var xfadeAEndSample: Long = -1L
+        private set
     @Volatile var xfadeEndSample: Long = -1L
         private set
     @Volatile private var xfadeFadeEndSample: Long = -1L
@@ -204,15 +205,20 @@ internal class CrossfadeEngine(
 
     fun takeSub(samples: Int, channels: Int, out: Array<FloatArray>): Int {
         if (!xfadeActive) return deck.siphon.take(samples, channels, out)
-        val start = xfadeStartSample
-        if (start < 0) {
+        val bStart = if (xfadeBStartSample >= 0L) xfadeBStartSample else xfadeStartSample
+        if (bStart < 0) {
             val read = deck.siphon.takeWithSource(samples, channels, out)
             subSourceMilliSamples.addAndGet(read.sourceMilliSamples)
             return read.outputSamples
         }
         val chunkStart = host.chainPosSamples - samples
-        val desired = (chunkStart - start).coerceAtLeast(0L)
-        val prefix = (start - chunkStart).coerceIn(0L, samples.toLong()).toInt()
+        // SubDeck dequeue gate: do not consume Deck B PCM before bStart (Zone 1 / delayed CutIn).
+        if (chunkStart + samples <= bStart) {
+            for (c in 0 until minOf(channels, out.size)) out[c].fill(0f, 0, samples)
+            return 0
+        }
+        val desired = (chunkStart - bStart).coerceAtLeast(0L)
+        val prefix = (bStart - chunkStart).coerceIn(0L, samples.toLong()).toInt()
         val read = deck.siphon.takeAt(desired, samples - prefix, channels, out)
         if (prefix > 0) {
             for (c in 0 until minOf(channels, out.size)) {
@@ -241,8 +247,9 @@ internal class CrossfadeEngine(
      */
     fun noteUnderrun(missing: Int, requested: Int) {
         if (!log.isDebugEnabled) return
-        val prefix = if (xfadeStartSample >= 0L) {
-            (xfadeStartSample - (host.chainPosSamples - requested)).coerceIn(0L, requested.toLong()).toInt()
+        val bStart = if (xfadeBStartSample >= 0L) xfadeBStartSample else xfadeStartSample
+        val prefix = if (bStart >= 0L) {
+            (bStart - (host.chainPosSamples - requested)).coerceIn(0L, requested.toLong()).toInt()
         } else 0
         val starved = (missing - prefix).coerceAtLeast(0)
         if (starved == 0) return
@@ -266,6 +273,8 @@ internal class CrossfadeEngine(
         xfadeTotal = totalSamples.coerceAtLeast(1)
         xfadeLeft = xfadeTotal
         xfadeStartSample = -1L
+        xfadeBStartSample = -1L
+        xfadeAEndSample = -1L
         xfadeEndSample = -1L
         xfadeFadeEndSample = -1L
         subOutputSamples.set(0L)
@@ -285,9 +294,13 @@ internal class CrossfadeEngine(
             activeRecipe = null
             xfadeHandoffMs = -1L
             xfadeStartSample = -1L
+            xfadeBStartSample = -1L
+            xfadeAEndSample = -1L
             xfadeEndSample = -1L
             xfadeFadeEndSample = -1L
             xfadeMainTrack = null
+            deck.siphon.clear()
+            deck.subGain.setNow(0f)
         }
     }
 
@@ -305,8 +318,10 @@ internal class CrossfadeEngine(
     fun isXfadeBeatMatchedForTest(): Boolean = xfadeBeatMatched
 
     /** Test seam: pin the planned fade window as a running overlap would. */
-    fun setXfadeWindowForTest(startSample: Long, endSample: Long) {
+    fun setXfadeWindowForTest(startSample: Long, endSample: Long, bStartSample: Long = startSample) {
         xfadeStartSample = startSample
+        xfadeBStartSample = bStartSample
+        xfadeAEndSample = endSample
         xfadeEndSample = endSample
     }
 
@@ -396,6 +411,10 @@ internal class CrossfadeEngine(
             host.seekPastLead(next)
         }
         val incomingStartPosition = host.safePosition(next)
+        val subDequeueOffsetSamples = plan.recipe?.subDequeueOffsetSamples ?: (plan.preLeadMs * SAMPLE_RATE / 1000L)
+        val aEndRecipeSamples = plan.recipe?.aEndRecipeSample ?: ((plan.preLeadMs + plan.overlapMs) * SAMPLE_RATE / 1000L)
+        val tempoHoldSamples = (aEndRecipeSamples - subDequeueOffsetSamples).coerceAtLeast(1L)
+        val tempoRecoverySamples = plan.recoveryMs * SAMPLE_RATE / 1000L
         // playTrack starts decoding asynchronously. Wait for captured PCM on the
         // action worker, keeping the shared scheduler and main PCM path running.
         val sub = synchronized(host.lock) {
@@ -403,7 +422,7 @@ internal class CrossfadeEngine(
             val s = deck.ensureLocked(host.subListener)
             deck.siphon.clear()
             if (plan.beatMatched) {
-                deck.factory?.configureTempo(plan.rateRatio.toDouble(), plan.overlapMs * SAMPLE_RATE / 1000, plan.recoveryMs * SAMPLE_RATE / 1000)
+                deck.factory?.configureTempo(plan.rateRatio.toDouble(), tempoHoldSamples, tempoRecoverySamples)
             } else {
                 deck.factory?.resetSpeed()
             }
@@ -418,9 +437,25 @@ internal class CrossfadeEngine(
             synchronized(host.lock) { settings.crossfadeEnabled && !protocol.preserveTransition && host.matchesFenceLocked(expected) && !host.overlayActive && !xfadeActive }
         }
         val started = synchronized(host.lock) {
-            val startSample = maxOf(plan.startMs * SAMPLE_RATE / 1000, host.chainPosSamples)
+            val plannedStartSample = plan.startMs * SAMPLE_RATE / 1000L
+            val plannedHandoffSample = plan.handoffMs * SAMPLE_RATE / 1000L
+            // Late prefill: preserve beat alignment by shifting startSample forward by whole outSteps
+            // instead of linearly compressing the recipe timeline.
+            val startSample = if (host.chainPosSamples > plannedStartSample) {
+                if (plan.beatMatched && plan.outStepMs > 0.0) {
+                    val stepSamples = plan.outStepMs * SAMPLE_RATE / 1000.0
+                    val stepsLate = kotlin.math.ceil((host.chainPosSamples - plannedStartSample) / stepSamples).toLong()
+                    plannedStartSample + Math.round(stepsLate * stepSamples)
+                } else {
+                    host.chainPosSamples
+                }
+            } else {
+                plannedStartSample
+            }
             if (!ready || !settings.crossfadeEnabled || protocol.preserveTransition || host.overlayActive || xfadeActive ||
-                startSample >= plan.handoffMs * SAMPLE_RATE / 1000 || !host.matchesFenceLocked(expected) ||
+                startSample >= plannedHandoffSample ||
+                (startSample + subDequeueOffsetSamples >= plannedHandoffSample) ||
+                !host.matchesFenceLocked(expected) ||
                 protocol.gate.lastKnownEpoch != epochAtStart || protocol.advanceSeq.get() != seqAtStart ||
                 host.slotRevision != revisionAtStart || protocol.playbackState != PlaybackState.ARMED) {
                 if (!xfadeActive) deck.factory?.resetSpeed()
@@ -451,8 +486,10 @@ internal class CrossfadeEngine(
                 xfadeTotal = GuildMixer.msToSamples(plan.durationMs).coerceAtLeast(1)
                 xfadeLeft = xfadeTotal
                 xfadeStartSample = startSample
-                xfadeEndSample = plan.handoffMs * SAMPLE_RATE / 1000
-                xfadeFadeEndSample = maxOf(startSample + 1, (plan.startMs + plan.overlapMs) * SAMPLE_RATE / 1000)
+                xfadeBStartSample = startSample + subDequeueOffsetSamples
+                xfadeAEndSample = (startSample + aEndRecipeSamples).coerceAtMost(plannedHandoffSample)
+                xfadeEndSample = plannedHandoffSample
+                xfadeFadeEndSample = maxOf(xfadeBStartSample + 1, xfadeAEndSample)
                 xfadeCurve = plan.curve
                 // Sub-track normalization gain: applied on top of the fade curve.
                 if (plan.recipe?.axes != null) host.effectBus.ensureAllocated()
@@ -644,6 +681,8 @@ internal class CrossfadeEngine(
             protocol.playbackState = PlaybackState.PLAYING
             xfadeHandoffMs = -1L
             xfadeStartSample = -1L
+            xfadeBStartSample = -1L
+            xfadeAEndSample = -1L
             xfadeEndSample = -1L
             xfadeFadeEndSample = -1L
             xfadeMainTrack = null
@@ -923,6 +962,8 @@ internal class CrossfadeEngine(
             host.effectBus.requestRelease()
             xfadeHandoffMs = -1L
             xfadeStartSample = -1L
+            xfadeBStartSample = -1L
+            xfadeAEndSample = -1L
             xfadeEndSample = -1L
             xfadeFadeEndSample = -1L
             xfadeMainTrack = null

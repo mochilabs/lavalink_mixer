@@ -45,6 +45,10 @@ object AdaptiveTransitionPlanner {
     internal const val RECOVERY_MS_PER_TEMPO_CHANGE = 30_000.0
     /** Shortest allowed recovery per unit of tempo change when the window is tight. */
     internal const val MIN_RECOVERY_MS_PER_TEMPO_CHANGE = 20_000.0
+    /** Extra tail past [TransitionFeatures.outroStartMs] before Deck A dry reaches 0. */
+    internal const val OUTRO_ALLOWANCE_MS = 2_500L
+    /** Max overlap length (ms) for async cue-aligned transitions to prevent beat clashing. */
+    internal const val ASYNC_CUE_MAX_OVERLAP_MS = 3_500L
 
     fun plan(
         outgoingGridTail: ExtendedBeatGrid?,
@@ -122,7 +126,10 @@ object AdaptiveTransitionPlanner {
                     // A grid fitted to a soft intro or rubato section: stretching to it drags
                     // the track without locking beats. A plain crossfade keeps both tempos.
                     log.debug("planner level0 guild={} unstable rhythm {} < {}; plain crossfade", guildId, minRhythm, SYNC_MIN_RHYTHM)
-                    return plainCrossfade(requestedCrossfadeMs, contentEndMs, "unstable_rhythm")
+                    return asyncCueCrossfade(
+                        requestedCrossfadeMs, contentEndMs, incomingLeadMs, incomingDurationMs,
+                        outgoingFeaturesTail, incomingFeaturesHead, "unstable_rhythm",
+                    )
                 }
 
                 if (isSync) {
@@ -131,7 +138,7 @@ object AdaptiveTransitionPlanner {
                         !outGrid.isNon44Meter && !inGrid.isNon44Meter
                     val periodMs = 60_000.0 / outGrid.bpm.toDouble()
                     val periodSamples = (SAMPLE_RATE * 60.0 / outGrid.bpm.toDouble())
-                    val recoveryMs = recoveryMsFor(rateRatio, periodMs, requestedCrossfadeMs)
+                    val recoveryMs = recoveryMsFor(rateRatio, periodMs, contentEndMs)
                     val recoverySamples = recoveryMs * SAMPLE_RATE / 1000L
 
                     val chosen = if (hasDownbeats) {
@@ -157,6 +164,8 @@ object AdaptiveTransitionPlanner {
                         strategy = chosen,
                         outGrid = outGrid,
                         inGrid = inGrid,
+                        outgoingFeaturesTail = outgoingFeaturesTail,
+                        incomingFeaturesHead = incomingFeaturesHead,
                         periodMs = periodMs,
                         periodSamples = periodSamples,
                         requestedCrossfadeMs = requestedCrossfadeMs,
@@ -175,13 +184,19 @@ object AdaptiveTransitionPlanner {
                     if (highEnergy) {
                         val totalSamples = 480L // 10ms quick cut
                         val outBarMs = outGrid.periodMs * 4.0
-                        val outgoingBarIndex = floor((contentEndMs - outGrid.downbeatMs) / outBarMs).toLong()
+                        val targetEnd = resolveTargetAEndMs(contentEndMs, 0L, outgoingFeaturesTail)
+                        val outgoingBarIndex = floor((targetEnd - outGrid.downbeatMs) / outBarMs).toLong()
                         val snappedCutMs = (outGrid.downbeatMs + round(outgoingBarIndex * outBarMs).toLong())
                             .coerceIn(minOf(10L, contentEndMs), contentEndMs)
-                        val inBarMs = inGrid.periodMs * 4.0
-                        val leadMs = incomingLeadMs.coerceAtLeast(0L)
-                        val incomingBarIndex = if (leadMs <= inGrid.downbeatMs) 0L else ceil((leadMs - inGrid.downbeatMs) / inBarMs).toLong()
-                        val inDownbeatMs = (inGrid.downbeatMs + round(incomingBarIndex * inBarMs).toLong()).coerceAtLeast(0L)
+                        val inDownbeatMs = resolveIncomingStartMs(
+                            inGrid = inGrid,
+                            incomingLeadMs = incomingLeadMs,
+                            incomingFeaturesHead = incomingFeaturesHead,
+                            overlapMs = 0L,
+                            rateRatio = 1.0f,
+                            isSync = true,
+                            snapToDownbeat = true,
+                        )
                         log.debug(
                             "planner async downbeat_cut guild={} cutMs={} inStartMs={}",
                             guildId, snappedCutMs, inDownbeatMs,
@@ -206,34 +221,59 @@ object AdaptiveTransitionPlanner {
                 else -> "missing_incoming_grid"
             }
             log.debug("planner async plain crossfade guild={} bpmOut={} reason={}", guildId, outGrid.bpm, reason)
-            return plainCrossfade(requestedCrossfadeMs, contentEndMs, reason)
+            return asyncCueCrossfade(
+                requestedCrossfadeMs, contentEndMs, incomingLeadMs, incomingDurationMs,
+                outgoingFeaturesTail, incomingFeaturesHead, reason,
+            )
         }
 
         // Level 1: BeatGrid failed, but waveform features are valid
         if (outgoingFeaturesTail != null && incomingFeaturesHead != null &&
             outgoingFeaturesTail.unknownReason == null && incomingFeaturesHead.unknownReason == null) {
-            val totalSamples = minOf(requestedCrossfadeMs, 4000L, contentEndMs) * SAMPLE_RATE / 1000L
-            log.debug("planner level1 degraded_filter_sweep guild={} totalSamples={}", guildId, totalSamples)
+            val hasCue = incomingFeaturesHead.introDropMs != null
+            val overlapMs = if (hasCue) {
+                minOf(requestedCrossfadeMs, ASYNC_CUE_MAX_OVERLAP_MS, contentEndMs)
+            } else {
+                minOf(requestedCrossfadeMs, 4000L, contentEndMs)
+            }
+            val totalSamples = overlapMs * SAMPLE_RATE / 1000L
+            val aEndMs = resolveTargetAEndMs(contentEndMs, 0L, outgoingFeaturesTail).coerceAtLeast(overlapMs)
+            val startMs = (aEndMs - overlapMs).coerceAtLeast(0L)
+            val inStartMs = resolveIncomingStartMs(
+                inGrid = null,
+                incomingLeadMs = incomingLeadMs,
+                incomingFeaturesHead = incomingFeaturesHead,
+                overlapMs = overlapMs,
+                rateRatio = 1.0f,
+                isSync = false,
+                snapToDownbeat = false,
+                incomingDurationMs = incomingDurationMs,
+            )
+            log.debug("planner level1 degraded_filter_sweep guild={} totalSamples={} inStartMs={}", guildId, totalSamples, inStartMs)
             return TransitionRecipe(
                 strategy = TransitionStrategy.DEGRADED_FILTER_SWEEP,
                 totalSamples = totalSamples,
                 sync = BeatSyncConfig(
                     enabled = false,
                     targetBpm = 0f,
-                    startSample = (contentEndMs - totalSamples * 1000L / SAMPLE_RATE).coerceAtLeast(0L) * SAMPLE_RATE / 1000L,
-                    handoffSample = contentEndMs * SAMPLE_RATE / 1000L,
+                    startSample = startMs * SAMPLE_RATE / 1000L,
+                    bStartSample = startMs * SAMPLE_RATE / 1000L,
+                    aEndSample = aEndMs * SAMPLE_RATE / 1000L,
+                    handoffSample = aEndMs * SAMPLE_RATE / 1000L,
+                    incomingStartSample = inStartMs * SAMPLE_RATE / 1000L,
                 ),
                 automations = listOf(
                     ParamAutomation.VolumeRamp(TrackTarget.OUTGOING, 0L, totalSamples, 1.0f, 0.0f, RampCurve.LINEAR),
                     ParamAutomation.VolumeRamp(TrackTarget.INCOMING, 0L, totalSamples, 0.0f, 1.0f, RampCurve.LINEAR),
                     ParamAutomation.FilterCutoff(TrackTarget.OUTGOING, FilterType.HIGH_PASS, 0L, totalSamples, 20f, 3000f),
                 ),
+                fadeSamples = totalSamples,
             )
         }
 
         // Level 2: Absolute safe fallback
         log.debug("planner level2 absolute_fallback guild={}", guildId)
-        return plainCrossfade(requestedCrossfadeMs, contentEndMs, "missing_all_metadata")
+        return plainCrossfade(requestedCrossfadeMs, contentEndMs, "missing_all_metadata", incomingStartSample = incomingLeadMs.coerceAtLeast(0L) * SAMPLE_RATE / 1000L)
     }
 
     /** Equal-power crossfade at native tempo over the requested window. */
@@ -249,14 +289,18 @@ object AdaptiveTransitionPlanner {
         requestedCrossfadeMs: Long, contentEndMs: Long, reason: String, incomingStartSample: Long = 0L,
     ): TransitionRecipe {
         val totalSamples = minOf(requestedCrossfadeMs, contentEndMs) * SAMPLE_RATE / 1000L
+        val startSample = (contentEndMs - totalSamples * 1000L / SAMPLE_RATE).coerceAtLeast(0L) * SAMPLE_RATE / 1000L
+        val endSample = contentEndMs * SAMPLE_RATE / 1000L
         return TransitionRecipe(
             strategy = TransitionStrategy.ABSOLUTE_FALLBACK,
             totalSamples = totalSamples,
             sync = BeatSyncConfig(
                 enabled = false,
                 targetBpm = 0f,
-                startSample = (contentEndMs - totalSamples * 1000L / SAMPLE_RATE).coerceAtLeast(0L) * SAMPLE_RATE / 1000L,
-                handoffSample = contentEndMs * SAMPLE_RATE / 1000L,
+                startSample = startSample,
+                bStartSample = startSample,
+                aEndSample = endSample,
+                handoffSample = endSample,
                 incomingStartSample = incomingStartSample,
             ),
             automations = listOf(
@@ -264,13 +308,133 @@ object AdaptiveTransitionPlanner {
                 ParamAutomation.VolumeRamp(TrackTarget.INCOMING, 0L, totalSamples, 0.0f, 1.0f, RampCurve.EQUAL_POWER),
             ),
             reason = reason,
+            fadeSamples = totalSamples,
         )
+    }
+
+    /**
+     * Async cue-aligned crossfade: honors Deck A [TransitionFeatures.outroStartMs] and
+     * Deck B [TransitionFeatures.introDropMs] instead of hardcoding `incomingStartSample = 0`.
+     */
+    private fun asyncCueCrossfade(
+        requestedCrossfadeMs: Long,
+        contentEndMs: Long,
+        incomingLeadMs: Long,
+        incomingDurationMs: Long,
+        outgoingFeaturesTail: TransitionFeatures?,
+        incomingFeaturesHead: TransitionFeatures?,
+        reason: String,
+    ): TransitionRecipe {
+        val hasIntroCue = incomingFeaturesHead?.introDropMs != null
+        val overlapMs = if (hasIntroCue) {
+            minOf(requestedCrossfadeMs, ASYNC_CUE_MAX_OVERLAP_MS, contentEndMs)
+        } else {
+            minOf(requestedCrossfadeMs, contentEndMs)
+        }
+        val totalSamples = overlapMs * SAMPLE_RATE / 1000L
+        val aEndMs = resolveTargetAEndMs(contentEndMs, 0L, outgoingFeaturesTail).coerceAtLeast(overlapMs)
+        val startMs = (aEndMs - overlapMs).coerceAtLeast(0L)
+        val inStartMs = resolveIncomingStartMs(
+            inGrid = null,
+            incomingLeadMs = incomingLeadMs,
+            incomingFeaturesHead = incomingFeaturesHead,
+            overlapMs = overlapMs,
+            rateRatio = 1.0f,
+            isSync = false,
+            snapToDownbeat = false,
+            incomingDurationMs = incomingDurationMs,
+        )
+        return TransitionRecipe(
+            strategy = TransitionStrategy.ABSOLUTE_FALLBACK,
+            totalSamples = totalSamples,
+            sync = BeatSyncConfig(
+                enabled = false,
+                targetBpm = 0f,
+                startSample = startMs * SAMPLE_RATE / 1000L,
+                bStartSample = startMs * SAMPLE_RATE / 1000L,
+                aEndSample = aEndMs * SAMPLE_RATE / 1000L,
+                handoffSample = aEndMs * SAMPLE_RATE / 1000L,
+                incomingStartSample = inStartMs * SAMPLE_RATE / 1000L,
+            ),
+            automations = listOf(
+                ParamAutomation.VolumeRamp(TrackTarget.OUTGOING, 0L, totalSamples, 1.0f, 0.0f, RampCurve.EQUAL_POWER),
+                ParamAutomation.VolumeRamp(TrackTarget.INCOMING, 0L, totalSamples, 0.0f, 1.0f, RampCurve.EQUAL_POWER),
+            ),
+            reason = reason,
+            fadeSamples = totalSamples,
+        )
+    }
+
+    /**
+     * Target end of Zone 2 (where Deck A dry reaches 0). For non-hard endings with a detected
+     * low-energy outro, cuts Deck A shortly after [TransitionFeatures.outroStartMs] while
+     * always respecting `contentEndMs - postTailMs`.
+     */
+    internal fun resolveTargetAEndMs(
+        contentEndMs: Long,
+        postTailMs: Long,
+        outgoingFeaturesTail: TransitionFeatures?,
+    ): Long {
+        val maxAEnd = (contentEndMs - postTailMs).coerceAtLeast(0L)
+        if (outgoingFeaturesTail == null) return maxAEnd
+        val isHardEnd = outgoingFeaturesTail.rms > 0f && outgoingFeaturesTail.endRms >= outgoingFeaturesTail.rms * 0.7f
+        val outroStart = outgoingFeaturesTail.outroStartMs
+        if (!isHardEnd && outroStart != null && outroStart in 1L until maxAEnd) {
+            return minOf(maxAEnd, outroStart + OUTRO_ALLOWANCE_MS)
+        }
+        return maxAEnd
+    }
+
+    /**
+     * Shared Deck B cue resolver for both Sync and Async transitions.
+     * - Sync: aligns [TransitionFeatures.introDropMs] to arrive around `aEndMs` (after `overlapMs * rateRatio`),
+     *   then snaps onto Deck B's beat/downbeat grid.
+     * - Async: cues just before [TransitionFeatures.introDropMs] (`min(overlapMs * 0.4, 1200ms)` pre-roll).
+     */
+    internal fun resolveIncomingStartMs(
+        inGrid: ExtendedBeatGrid?,
+        incomingLeadMs: Long,
+        incomingFeaturesHead: TransitionFeatures?,
+        overlapMs: Long,
+        rateRatio: Float,
+        isSync: Boolean,
+        snapToDownbeat: Boolean,
+        incomingDurationMs: Long = -1L,
+    ): Long {
+        val leadMs = incomingLeadMs.coerceAtLeast(0L)
+        val introDrop = incomingFeaturesHead?.introDropMs
+        val rawTargetMs = if (introDrop != null && introDrop > leadMs) {
+            if (isSync) {
+                val preRollMs = round(overlapMs * rateRatio.toDouble()).toLong()
+                maxOf(leadMs, (introDrop - preRollMs).coerceAtLeast(0L))
+            } else {
+                val preRollMs = minOf((overlapMs * 0.4).toLong(), 1_200L)
+                maxOf(leadMs, (introDrop - preRollMs).coerceAtLeast(0L))
+            }
+        } else {
+            leadMs
+        }
+        val snapped = if (isSync && inGrid != null && inGrid.periodMs.isFinite() && inGrid.periodMs > 0.0) {
+            val inStep = if (snapToDownbeat) inGrid.periodMs * 4.0 else inGrid.periodMs
+            val inAnchor = if (snapToDownbeat) inGrid.downbeatMs else inGrid.phaseMs
+            val m = if (rawTargetMs <= inAnchor) 0L else ceil((rawTargetMs - inAnchor) / inStep).toLong()
+            (inAnchor + round(m * inStep).toLong()).coerceAtLeast(0L)
+        } else {
+            rawTargetMs.coerceAtLeast(0L)
+        }
+        return if (incomingDurationMs > 500L) {
+            snapped.coerceAtMost((incomingDurationMs - 500L).coerceAtLeast(0L))
+        } else {
+            snapped
+        }
     }
 
     private fun buildSyncRecipe(
         strategy: TransitionStrategy,
         outGrid: ExtendedBeatGrid,
         inGrid: ExtendedBeatGrid,
+        outgoingFeaturesTail: TransitionFeatures?,
+        incomingFeaturesHead: TransitionFeatures?,
         periodMs: Double,
         periodSamples: Double,
         requestedCrossfadeMs: Long,
@@ -282,43 +446,46 @@ object AdaptiveTransitionPlanner {
         recoverySamples: Long,
     ): TransitionRecipe {
         val isBassSwap = strategy == TransitionStrategy.PHRASE_MATCHED_BASS_SWAP || strategy == TransitionStrategy.SHORT_BASS_SWAP
-        // The fade plus recovery must end by the outgoing content end, or syncWindow's
-        // handoff clamp has an empty range on short tracks.
-        val maxFadeMs = (minOf(requestedCrossfadeMs, contentEndMs) - recoveryMs).coerceAtLeast(0L)
-        // Longest bar-multiple fade that fits the requested window.
+        // Zone 3 (postTailMs) holds tempo recovery so recoveryMs does not eat into requestedCrossfadeMs,
+        // while still guaranteeing fadeMs + postTailMs <= contentEndMs on short tracks.
+        val postTailMs = recoveryMs
+        val maxFadeMs = minOf(requestedCrossfadeMs, (contentEndMs - postTailMs).coerceAtLeast(0L))
+        // Bar-multiple fades for bass swap (no half-bar 2-beat inversion).
         val beatOptions = when (strategy) {
-            TransitionStrategy.PHRASE_MATCHED_BASS_SWAP -> listOf(32, 16, 8, 4, 2)
-            TransitionStrategy.SHORT_BASS_SWAP -> listOf(8, 4, 2)
+            TransitionStrategy.PHRASE_MATCHED_BASS_SWAP -> listOf(32, 16, 8, 4)
+            TransitionStrategy.SHORT_BASS_SWAP -> listOf(8, 4)
             else -> listOf(16, 8, 4, 2)
         }
         val fadeBeats = beatOptions.firstOrNull { b -> round(b * periodMs).toLong() <= maxFadeMs }
-            ?: return nonSyncWindowRecipe(
-                TransitionStrategy.ABSOLUTE_FALLBACK,
-                minOf(requestedCrossfadeMs, contentEndMs) * SAMPLE_RATE / 1000L,
-                contentEndMs, 1.0f, 0L,
-                reason = "fade_window_too_short",
+            ?: return asyncCueCrossfade(
+                requestedCrossfadeMs, contentEndMs, incomingLeadMs, incomingDurationMs,
+                outgoingFeaturesTail, incomingFeaturesHead, "fade_window_too_short",
             )
         val fadeMs = round(fadeBeats * periodMs).toLong()
         val fadeSamples = Math.round(fadeBeats * periodSamples)
-        val window = syncWindow(outGrid, inGrid, fadeMs, recoveryMs, contentEndMs, incomingLeadMs, incomingDurationMs, rateRatio, snapToDownbeat = isBassSwap)
-            ?: return if (isBassSwap) {
-                beatmatchBlendOrFallback(outGrid, inGrid, requestedCrossfadeMs, contentEndMs, incomingLeadMs, incomingDurationMs, rateRatio)
-            } else {
-                nonSyncWindowRecipe(
-                    TransitionStrategy.BEATMATCHED_BLEND, requestedCrossfadeMs * SAMPLE_RATE / 1000L, contentEndMs, rateRatio,
-                    recoverySamples.coerceAtMost(requestedCrossfadeMs * SAMPLE_RATE / 2000L),
-                    targetBpm = outGrid.bpm,
-                )
-            }
-        val totalSamples = fadeSamples + recoverySamples
+        val window = syncWindow(
+            outGrid, inGrid, outgoingFeaturesTail, incomingFeaturesHead,
+            fadeMs, postTailMs, contentEndMs, incomingLeadMs, incomingDurationMs, rateRatio,
+            snapToDownbeat = isBassSwap,
+        ) ?: return if (isBassSwap) {
+            beatmatchBlendOrFallback(outGrid, inGrid, requestedCrossfadeMs, contentEndMs, incomingLeadMs, incomingDurationMs, rateRatio)
+        } else {
+            nonSyncWindowRecipe(
+                TransitionStrategy.BEATMATCHED_BLEND, requestedCrossfadeMs * SAMPLE_RATE / 1000L, contentEndMs, rateRatio,
+                recoverySamples.coerceAtMost(requestedCrossfadeMs * SAMPLE_RATE / 2000L),
+                targetBpm = outGrid.bpm,
+            )
+        }
+        val preLeadSamples = (window.bStartSample - window.mixStartSample).coerceAtLeast(0L)
+        val totalSamples = (window.handoffSample - window.mixStartSample).coerceAtLeast(fadeSamples + recoverySamples)
         val automations = buildList {
-            add(ParamAutomation.VolumeRamp(TrackTarget.OUTGOING, 0L, fadeSamples, 1.0f, 0.0f, RampCurve.EQUAL_POWER))
-            add(ParamAutomation.VolumeRamp(TrackTarget.INCOMING, 0L, fadeSamples, 0.0f, 1.0f, RampCurve.EQUAL_POWER))
+            add(ParamAutomation.VolumeRamp(TrackTarget.OUTGOING, preLeadSamples, preLeadSamples + fadeSamples, 1.0f, 0.0f, RampCurve.EQUAL_POWER))
+            add(ParamAutomation.VolumeRamp(TrackTarget.INCOMING, preLeadSamples, preLeadSamples + fadeSamples, 0.0f, 1.0f, RampCurve.EQUAL_POWER))
             if (isBassSwap) {
-                // Swap bass at the fade midpoint (a bar line for 8/16-beat fades) so both
+                // Swap bass at the Zone 2 midpoint (a bar line for 8/16-beat fades) so both
                 // tracks overlap with the incoming low end muted, then trade places.
-                val swapSample = Math.round(fadeBeats / 2 * periodSamples)
-                add(ParamAutomation.BassCut(TrackTarget.INCOMING, 0L, muteLow = true))
+                val swapSample = preLeadSamples + Math.round(fadeBeats / 2 * periodSamples)
+                add(ParamAutomation.BassCut(TrackTarget.INCOMING, preLeadSamples, muteLow = true))
                 add(ParamAutomation.BassCut(TrackTarget.INCOMING, swapSample, muteLow = false))
                 add(ParamAutomation.BassCut(TrackTarget.OUTGOING, swapSample, muteLow = true))
             }
@@ -330,13 +497,16 @@ object AdaptiveTransitionPlanner {
                 enabled = true,
                 targetBpm = outGrid.bpm,
                 rateRatio = rateRatio,
-                startSample = window.startSample,
+                startSample = window.mixStartSample,
+                bStartSample = window.bStartSample,
+                aEndSample = window.aEndSample,
                 handoffSample = window.handoffSample,
                 incomingStartSample = window.incomingStartSample,
                 recoverySamples = recoverySamples,
             ),
             automations = automations,
             fadeSamples = fadeSamples,
+            preLeadSamples = preLeadSamples,
         )
     }
 
@@ -355,41 +525,64 @@ object AdaptiveTransitionPlanner {
         return chosen
     }
 
-    /** Phase-snapped sync window in sample coordinates; null when the incoming track is too short. */
+    /**
+     * 3-Zone forward beat-snapped sync window anchored on `bStartMs` (Deck B entry).
+     * Guarantees `handoffMs <= contentEndMs` and phase-exact `bStartMs` / `aEndMs`
+     * independent of `postTailMs` (`recoveryMs`).
+     */
     private fun syncWindow(
         outgoing: ExtendedBeatGrid,
         incoming: ExtendedBeatGrid,
+        outgoingFeaturesTail: TransitionFeatures?,
+        incomingFeaturesHead: TransitionFeatures?,
         fadeMs: Long,
-        recoveryMs: Long,
+        postTailMs: Long,
         contentEndMs: Long,
         incomingLeadMs: Long,
         incomingDurationMs: Long,
         rateRatio: Float,
         snapToDownbeat: Boolean = false,
+        preLeadMs: Long = 0L,
     ): SyncWindow? {
+        val targetAEndMs = resolveTargetAEndMs(contentEndMs, postTailMs, outgoingFeaturesTail)
+            .coerceAtLeast(fadeMs.coerceAtMost((contentEndMs - postTailMs).coerceAtLeast(0L)))
         val outStep = if (snapToDownbeat) outgoing.periodMs * 4.0 else outgoing.periodMs
         val outAnchor = if (snapToDownbeat) outgoing.downbeatMs else outgoing.phaseMs
-        val k = floor((contentEndMs - outAnchor) / outStep).toLong()
-        val candidateHandoffMs = outAnchor + round(k * outStep).toLong()
-        val snappedHandoffMs = if (candidateHandoffMs >= fadeMs + recoveryMs) {
-            candidateHandoffMs.coerceIn(fadeMs + recoveryMs, contentEndMs)
-        } else {
-            val kBeat = floor((contentEndMs - outgoing.phaseMs) / outgoing.periodMs).toLong()
-            (outgoing.phaseMs + round(kBeat * outgoing.periodMs).toLong()).coerceIn(fadeMs + recoveryMs, contentEndMs)
-        }
-        val startMs = (snappedHandoffMs - fadeMs - recoveryMs).coerceAtLeast(0L)
-        val handoffMs = startMs + fadeMs + recoveryMs
 
-        val leadMs = incomingLeadMs.coerceAtLeast(0L)
-        val inStep = if (snapToDownbeat) incoming.periodMs * 4.0 else incoming.periodMs
-        val inAnchor = if (snapToDownbeat) incoming.downbeatMs else incoming.phaseMs
-        val m = if (leadMs <= inAnchor) 0L else ceil((leadMs - inAnchor) / inStep).toLong()
-        val rawIncomingStartMs = (inAnchor + round(m * inStep).toLong()).coerceAtLeast(0L)
-        if (incomingDurationMs > 0 && rawIncomingStartMs + fadeMs * rateRatio + recoveryMs * (rateRatio + 1f) / 2 >= incomingDurationMs - 500) {
+        val rawBStartMs = (targetAEndMs - fadeMs).coerceAtLeast(0L)
+        var k = floor((rawBStartMs - outAnchor) / outStep).toLong()
+        var bStartMs = (outAnchor + round(k * outStep).toLong()).coerceAtLeast(0L)
+        while (bStartMs + fadeMs + postTailMs > contentEndMs && k > 0L) {
+            k--
+            bStartMs = (outAnchor + round(k * outStep).toLong()).coerceAtLeast(0L)
+        }
+        if (bStartMs + fadeMs + postTailMs > contentEndMs) {
+            // Fall back to 1-beat step when bar alignment cannot fit inside contentEndMs.
+            val kBeat = floor(((contentEndMs - postTailMs - fadeMs).coerceAtLeast(0L) - outgoing.phaseMs) / outgoing.periodMs).toLong()
+            bStartMs = (outgoing.phaseMs + round(kBeat * outgoing.periodMs).toLong())
+                .coerceIn(0L, (contentEndMs - postTailMs - fadeMs).coerceAtLeast(0L))
+        }
+        val aEndMs = bStartMs + fadeMs
+        val mixStartMs = (bStartMs - preLeadMs).coerceAtLeast(0L)
+        val handoffMs = minOf(contentEndMs, aEndMs + postTailMs)
+
+        val rawIncomingStartMs = resolveIncomingStartMs(
+            inGrid = incoming,
+            incomingLeadMs = incomingLeadMs,
+            incomingFeaturesHead = incomingFeaturesHead,
+            overlapMs = fadeMs,
+            rateRatio = rateRatio,
+            isSync = true,
+            snapToDownbeat = snapToDownbeat,
+            incomingDurationMs = incomingDurationMs,
+        )
+        if (incomingDurationMs > 0 && rawIncomingStartMs + fadeMs * rateRatio + postTailMs * (rateRatio + 1f) / 2 >= incomingDurationMs - 500) {
             return null
         }
         return SyncWindow(
-            startSample = startMs * SAMPLE_RATE / 1000L,
+            mixStartSample = mixStartMs * SAMPLE_RATE / 1000L,
+            bStartSample = bStartMs * SAMPLE_RATE / 1000L,
+            aEndSample = aEndMs * SAMPLE_RATE / 1000L,
             handoffSample = handoffMs * SAMPLE_RATE / 1000L,
             incomingStartSample = rawIncomingStartMs * SAMPLE_RATE / 1000L,
         )
@@ -399,20 +592,26 @@ object AdaptiveTransitionPlanner {
      * Unshifted recovery after the fade, a whole number of outgoing beats. A short
      * glide back to unity is heard as the incoming track abruptly speeding up, so the
      * preferred length is at least [MIN_RECOVERY_BEATS]. It shrinks to leave room for
-     * the shortest (2-beat) fade inside [requestedCrossfadeMs], but never below the
+     * the shortest (2-beat) fade inside [budgetMs], but never below the
      * minimum glide of 500 ms plus 200 ms per 1% of tempo change.
      */
-    internal fun recoveryMsFor(rateRatio: Float, periodMs: Double, requestedCrossfadeMs: Long = Long.MAX_VALUE): Long {
+    internal fun recoveryMsFor(rateRatio: Float, periodMs: Double, budgetMs: Long = Long.MAX_VALUE): Long {
         if (abs(rateRatio - 1f) < 0.0001f) return 0L
         val change = abs(rateRatio - 1f).toDouble()
         val preferredBeats = ceil(maxOf(MIN_RECOVERY_BEATS * periodMs, change * RECOVERY_MS_PER_TEMPO_CHANGE) / periodMs - 1e-9)
         val floorBeats = ceil(maxOf(500.0, change * MIN_RECOVERY_MS_PER_TEMPO_CHANGE) / periodMs - 1e-9)
-        val budgetBeats = floor((requestedCrossfadeMs.toDouble() - 2 * periodMs) / periodMs)
+        val budgetBeats = floor((budgetMs.toDouble() - 2 * periodMs) / periodMs)
         val beats = preferredBeats.coerceAtMost(budgetBeats).coerceAtLeast(floorBeats)
         return round(beats * periodMs).toLong()
     }
 
-    private data class SyncWindow(val startSample: Long, val handoffSample: Long, val incomingStartSample: Long)
+    private data class SyncWindow(
+        val mixStartSample: Long,
+        val bStartSample: Long,
+        val aEndSample: Long,
+        val handoffSample: Long,
+        val incomingStartSample: Long,
+    )
 
     private fun beatmatchBlendOrFallback(
         outGrid: ExtendedBeatGrid,
@@ -489,14 +688,21 @@ object AdaptiveTransitionPlanner {
         if (recipe.strategy == TransitionStrategy.ABSOLUTE_FALLBACK && recipe.totalSamples == 0L) {
             return null
         }
-        val durationMs = (recipe.totalSamples * 1000L / SAMPLE_RATE).coerceAtLeast(1L)
-        val recoveryMs = recipe.sync.recoverySamples * 1000L / SAMPLE_RATE
-        val overlapMs = (durationMs - recoveryMs).coerceAtLeast(1L)
         val startMs = recipe.sync.startSample * 1000L / SAMPLE_RATE
+        val bStartMs = recipe.sync.bStartSample * 1000L / SAMPLE_RATE
+        val aEndMs = recipe.sync.aEndSample * 1000L / SAMPLE_RATE
         val handoffMs = recipe.sync.handoffSample * 1000L / SAMPLE_RATE
+        val durationMs = ((handoffMs - startMs).takeIf { it > 0L } ?: (recipe.totalSamples * 1000L / SAMPLE_RATE)).coerceAtLeast(1L)
+        val recoveryMs = recipe.sync.recoverySamples * 1000L / SAMPLE_RATE
+        val overlapMs = ((aEndMs - bStartMs).takeIf { it > 0L } ?: (recipe.fadeSamples * 1000L / SAMPLE_RATE)).coerceAtLeast(1L)
         val incomingStartMs = recipe.sync.incomingStartSample * 1000L / SAMPLE_RATE
         val beatMatched = recipe.sync.enabled
         val targetBpm = recipe.sync.targetBpm
+        val isBassSwap = recipe.strategy == TransitionStrategy.PHRASE_MATCHED_BASS_SWAP ||
+            recipe.strategy == TransitionStrategy.SHORT_BASS_SWAP
+        val outStepMs = if (beatMatched && targetBpm > 0f) {
+            (60_000.0 / targetBpm.toDouble()) * (if (isBassSwap) 4.0 else 1.0)
+        } else 0.0
         val fadeBeats = if (beatMatched && targetBpm > 0f) {
             Math.round(overlapMs.toDouble() / (60_000.0 / targetBpm.toDouble())).toInt()
         } else 0
@@ -514,6 +720,9 @@ object AdaptiveTransitionPlanner {
             recoveryMs = recoveryMs,
             transitionKind = legacyKind(recipe.strategy),
             reason = recipe.reason,
+            bStartMs = bStartMs,
+            aEndMs = aEndMs,
+            outStepMs = outStepMs,
         )
     }
 }

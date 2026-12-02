@@ -80,7 +80,8 @@ flowchart LR
 - **템포 스트레칭 (`TempoStretcher`, `TempoEnvelope`)**:
   - `lavadsp` 기반 producer-side 타임 스트레칭을 사용하며, 디코드 선행(decode-ahead)에 의해 스케줄이 밀리지 않도록 출력 샘플 좌표계에서 `TempoEnvelope`을 진행합니다.
   - 기본 델리게이트는 `LinkedTimescaleFilter`입니다. lavadsp의 `TimescaleConverter`로 실제 채널 수의 SoundTouch 인스턴스 하나를 만들고 인터리브 PCM을 넣습니다. lavadsp의 `TimescalePcmAudioFilter`는 채널마다 모노 SoundTouch를 따로 돌려 WSOLA 접합 지점이 좌우로 달라지고, 스트레칭 중 스테레오 이미지가 흐트러집니다. `TimescaleConverter`의 부모 `NativeResourceHolder` 때문에 `native-loader`를 `compileOnly`로 선언합니다(런타임은 Lavalink가 제공).
-  - 복구 구간은 최소 현재 곡 기준 4박, 템포 변화 1%당 약 300ms입니다(`recoveryMsFor`). 전환 창이 좁으면 2박 페이드가 들어가도록 줄이되 500ms 또는 1%당 200ms 아래로는 줄이지 않습니다.
+  - 박자 맞춤 전환은 원곡 기준 세 구간으로 나뉩니다. 구간 1(`preLeadMs`)은 Deck B 큐 인출 전 믹스 창, 구간 2(`overlapMs`)는 `bStartMs`부터 `aEndMs`까지의 게인 페이드, 구간 3(`postTailMs`)은 핸드오프 꼬리입니다.
+  - 복구 구간(`recoveryMs`)은 구간 3에 들어가므로 페이드를 줄이지 않습니다. 최소 현재 곡 기준 4박, 템포 변화 1%당 약 300ms입니다(`recoveryMsFor`). 전환 창이 좁으면 2박 페이드가 들어가도록 줄이되 500ms 또는 1%당 200ms 아래로는 줄이지 않습니다. 늦은 프리필은 레시피 타임라인을 압축하지 않고 아웃 박자 단위로 시작점을 앞으로 밀어 맞춥니다.
 
 ---
 

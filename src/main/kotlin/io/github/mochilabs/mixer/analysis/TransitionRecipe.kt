@@ -129,11 +129,21 @@ data class BeatSyncConfig(
     val enabled: Boolean,
     val targetBpm: Float,
     val rateRatio: Float = 1.0f,
+    /** Start of Zone 1 (Mix Window open) in main-track sample coordinates. */
     val startSample: Long = 0L,
+    /** End of Zone 3 (mainPlayer handoff) in main-track sample coordinates. */
     val handoffSample: Long = 0L,
     val incomingStartSample: Long = 0L,
     val recoverySamples: Long = 0L,
-)
+    /** Start of Zone 2 (Deck B dequeue & beat-snap anchor) in main-track sample coordinates. */
+    val bStartSample: Long = startSample,
+    /** End of Zone 2 (Deck A dry gain reaches 0) in main-track sample coordinates. */
+    val aEndSample: Long = (handoffSample - recoverySamples).coerceAtLeast(bStartSample),
+) {
+    val preLeadSamples: Long get() = (bStartSample - startSample).coerceAtLeast(0L)
+    val overlapSamples: Long get() = (aEndSample - bStartSample).coerceAtLeast(0L)
+    val postTailSamples: Long get() = (handoffSample - aEndSample).coerceAtLeast(0L)
+}
 
 data class TransitionRecipe(
     val strategy: TransitionStrategy,
@@ -141,14 +151,24 @@ data class TransitionRecipe(
     val sync: BeatSyncConfig,
     val automations: List<ParamAutomation> = emptyList(),
     val reason: String = strategy.name.lowercase(),
-    /** Length of the two-track fade; the effect tail may run past it. Equals [totalSamples] unless set. */
+    /** Length of the two-track overlap (Zone 2); equals [totalSamples] unless set. */
     val fadeSamples: Long = totalSamples,
+    /** Length of Zone 1 (Pre-Lead before Deck B dequeue); recipe-relative start of Zone 2. */
+    val preLeadSamples: Long = 0L,
+    /**
+     * Recipe-relative sample where [CrossfadeEngine.takeSub] begins dequeuing Deck B from [SiphonQueue].
+     * Equals [preLeadSamples] for normal overlaps, or the incoming entry point for delayed-entry modes
+     * (e.g. `CENTER_CUT`, `FADE_IN_FADE_OUT`, `TAPE_STOP`, `REVERB_OUT_END`) so Deck B's opening is never discarded.
+     */
+    val subDequeueOffsetSamples: Long = preLeadSamples,
     /** Non-null selects the automix chain processor; null keeps the simple mix path untouched. */
     val axes: ResolvedAxes? = null,
     /** Axes shown to clients when they differ from what [axes] executes (downbeat cut). */
     val reportedAxes: ResolvedAxes? = null,
     val effect: EffectParams? = null,
 ) {
+    /** Recipe-relative sample where Zone 2 ends and Deck A dry reaches 0. */
+    val aEndRecipeSample: Long get() = preLeadSamples + fadeSamples
     val volumeRamps: List<ParamAutomation.VolumeRamp> = automations.filterIsInstance<ParamAutomation.VolumeRamp>()
     val bassCuts: List<ParamAutomation.BassCut> = automations.filterIsInstance<ParamAutomation.BassCut>()
     val filterSweeps: List<ParamAutomation.FilterCutoff> = automations.filterIsInstance<ParamAutomation.FilterCutoff>()
@@ -288,9 +308,9 @@ data class TransitionRecipe(
         return past?.toGain ?: 1f
     }
 
-    /** Level of the effect send; always 0 at or after [fadeSamples] so the tail decays on its own. */
+    /** Level of the effect send; always 0 at or after [aEndRecipeSample] so the tail decays on its own. */
     fun effectSendAt(currentSample: Long): Float {
-        if (currentSample >= fadeSamples) return 0f
+        if (currentSample >= aEndRecipeSample) return 0f
         var active: ParamAutomation.EffectSend? = null
         var past: ParamAutomation.EffectSend? = null
         for (i in effectSends.indices) {
@@ -306,9 +326,9 @@ data class TransitionRecipe(
         return past?.toGain ?: 0f
     }
 
-    /** Outgoing dry level: 1 until a [ParamAutomation.DryCut], a linear ramp to 0 after it, and 0 from [fadeSamples]. */
+    /** Outgoing dry level: 1 until a [ParamAutomation.DryCut], a linear ramp to 0 after it, and 0 from [aEndRecipeSample]. */
     fun dryGainAt(currentSample: Long): Float {
-        if (currentSample >= fadeSamples) return 0f
+        if (currentSample >= aEndRecipeSample) return 0f
         var gain = 1f
         for (i in dryCuts.indices) {
             val c = dryCuts[i]

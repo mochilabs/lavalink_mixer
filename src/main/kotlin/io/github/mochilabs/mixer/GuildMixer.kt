@@ -586,8 +586,11 @@ class GuildMixer(
             }
             val abort = synchronized(lock) {
                 if (!crossfade.xfadeActive || deck.track !== track) false
-                else !(endReason == AudioTrackEndReason.FINISHED && crossfade.xfadeStartSample >= 0 &&
-                    siphon.capturedOutputEnd() >= crossfade.xfadeEndSample - crossfade.xfadeStartSample)
+                else {
+                    val bStart = crossfade.xfadeBStartSample.takeIf { it >= 0 } ?: crossfade.xfadeStartSample
+                    !(endReason == AudioTrackEndReason.FINISHED && bStart >= 0 &&
+                        siphon.capturedOutputEnd() >= crossfade.xfadeEndSample - bStart)
+                }
             }
             if (abort) crossfade.abortXfade("sub track ended: $endReason")
         }

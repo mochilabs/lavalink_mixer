@@ -24,8 +24,14 @@ data class TransitionFeatures(
     val phraseConfidence: Float = 0f,
     val phraseBoundaryMs: Long = -1L,
     val unknownReason: String? = null,
-    /** RMS of the last second of the window; close to [rms] means the track is still loud when it ends. */
+    /** RMS of the last audible second before [trailingSilenceMs]; close to [rms] means the track ends abruptly. */
     val endRms: Float = 0f,
+    /** Mean RMS of the top 25% highest-energy bins in the analyzed window. */
+    val peakBodyRms: Float = 0f,
+    /** Tail-window timestamp (ms) where energy drops into a sustained low-energy outro; null for hard endings. */
+    val outroStartMs: Long? = null,
+    /** Head-window timestamp (ms) where energy/bass rises from a soft intro into the main body; null when full-energy at start. */
+    val introDropMs: Long? = null,
 )
 
 /** Bounded offline measurements; never called from the live PCM filter. */
@@ -41,10 +47,15 @@ object TransitionFeatureAnalyzer {
             KeyEstimate.Unknown("empty_audio"), emptyList(), unknownReason = "empty_audio")
         val mono = FloatArray((count + 3) / 4)
         val envelope = mutableListOf<EnergyPoint>()
+        val lowEnvelope = mutableListOf<EnergyPoint>()
         var sample = 0
         var binEnergy = 0.0
+        var lowBinEnergy = 0.0
         var totalEnergy = 0.0
         var downsampleSum = 0.0
+        // 1-pole low-pass at 200 Hz (alpha = 2*pi*200 / (48000 + 2*pi*200) ~= 0.0255)
+        val lpAlpha = 0.0255
+        var lpState = 0.0
         for (frame in frames) {
             val size = frame.minOfOrNull { it.size } ?: 0
             for (i in 0 until size) {
@@ -58,8 +69,10 @@ object TransitionFeatureAnalyzer {
                 }
                 value /= frame.size
                 power /= frame.size
+                lpState += lpAlpha * (value - lpState)
                 downsampleSum += value
                 binEnergy += power
+                lowBinEnergy += lpState * lpState
                 totalEnergy += power
                 sample++
                 if (sample % 4 == 0) {
@@ -67,18 +80,27 @@ object TransitionFeatureAnalyzer {
                     downsampleSum = 0.0
                 }
                 if (sample % BIN_SAMPLES == 0) {
-                    envelope += EnergyPoint(windowStartMs + (sample - BIN_SAMPLES) * 1000L / SOURCE_RATE, sqrt(binEnergy / BIN_SAMPLES).toFloat())
+                    val posMs = windowStartMs + (sample - BIN_SAMPLES) * 1000L / SOURCE_RATE
+                    envelope += EnergyPoint(posMs, sqrt(binEnergy / BIN_SAMPLES).toFloat())
+                    lowEnvelope += EnergyPoint(posMs, sqrt(lowBinEnergy / BIN_SAMPLES).toFloat())
                     binEnergy = 0.0
+                    lowBinEnergy = 0.0
                 }
             }
             if (sample >= count) break
         }
         val remainder = sample % BIN_SAMPLES
-        if (remainder > 0) envelope += EnergyPoint(windowStartMs + (sample - remainder) * 1000L / SOURCE_RATE, sqrt(binEnergy / remainder).toFloat())
+        if (remainder > 0) {
+            val posMs = windowStartMs + (sample - remainder) * 1000L / SOURCE_RATE
+            envelope += EnergyPoint(posMs, sqrt(binEnergy / remainder).toFloat())
+            lowEnvelope += EnergyPoint(posMs, sqrt(lowBinEnergy / remainder).toFloat())
+        }
         val rms = sqrt(totalEnergy / sample.coerceAtLeast(1)).toFloat()
         val end = windowStartMs + sample * 1000L / SOURCE_RATE
         val leading = envelope.takeWhile { it.rms <= SILENCE }.size * 20L
         val trailing = envelope.asReversed().takeWhile { it.rms <= SILENCE }.size * 20L
+        val leadingMs = if (leading >= 100) leading.coerceAtMost(end - windowStartMs) else 0L
+        val trailingMs = if (trailing >= 100) trailing.coerceAtMost(end - windowStartMs) else 0L
         val candidates = mutableListOf<TransitionCandidate>()
         for (region in listOf(envelope.filter { it.positionMs <= windowStartMs + 2000 }, envelope.filter { it.positionMs >= end - 2000 })) {
             var added = 0
@@ -91,24 +113,147 @@ object TransitionFeatureAnalyzer {
             }
         }
         val (phraseConf, phraseBoundary) = detectPhrase(envelope, grid)
+        val computedEndRms = endRms(envelope, trailingMs)
+        val peakBody = peakBodyRms(envelope)
+        val outroStart = detectOutroStart(envelope, trailingMs, rms, computedEndRms, peakBody)
+        val introDrop = detectIntroDrop(envelope, lowEnvelope, leadingMs, peakBody, grid)
         return TransitionFeatures(
             windowStartMs, end, rms, stability(envelope, grid),
             if (rms <= SILENCE) KeyEstimate.Unknown("silence") else KeyDetector.estimate(mono),
             candidates.sortedBy { it.positionMs },
-            if (leading >= 100) leading.coerceAtMost(end - windowStartMs) else 0L,
-            if (trailing >= 100) trailing.coerceAtMost(end - windowStartMs) else 0L,
+            leadingMs,
+            trailingMs,
             phraseConfidence = phraseConf,
             phraseBoundaryMs = phraseBoundary,
             unknownReason = if (sample < SOURCE_RATE) "short_window" else if (rms <= SILENCE) "silence" else null,
-            endRms = endRms(envelope),
+            endRms = computedEndRms,
+            peakBodyRms = peakBody,
+            outroStartMs = outroStart,
+            introDropMs = introDrop,
         )
     }
 
-    /** Mean power of the last 50 envelope bins (1 s), as RMS. */
-    private fun endRms(envelope: List<EnergyPoint>): Float {
+    /** Mean power of the last 50 audible envelope bins (1 s) immediately before [trailingSilenceMs], as RMS. */
+    private fun endRms(envelope: List<EnergyPoint>, trailingSilenceMs: Long): Float {
         if (envelope.isEmpty()) return 0f
-        val tail = envelope.takeLast(1000 / 20)
-        return sqrt(tail.sumOf { it.rms.toDouble() * it.rms.toDouble() } / tail.size).toFloat()
+        val trimBins = (trailingSilenceMs / 20L).toInt().coerceIn(0, envelope.size)
+        val audibleEnd = (envelope.size - trimBins).coerceAtLeast(0)
+        if (audibleEnd == 0) return 0f
+        val from = (audibleEnd - 50).coerceAtLeast(0)
+        var sumSq = 0.0
+        for (i in from until audibleEnd) {
+            val r = envelope[i].rms.toDouble()
+            sumSq += r * r
+        }
+        return sqrt(sumSq / (audibleEnd - from)).toFloat()
+    }
+
+    /** Mean RMS of the top 25% non-silent bins in the window. */
+    private fun peakBodyRms(envelope: List<EnergyPoint>): Float {
+        val audible = envelope.filter { it.rms > SILENCE }
+        if (audible.isEmpty()) return 0f
+        val sorted = audible.map { it.rms }.sortedDescending()
+        val topCount = (sorted.size / 4).coerceAtLeast(1)
+        var sum = 0.0
+        for (i in 0 until topCount) sum += sorted[i]
+        return (sum / topCount).toFloat()
+    }
+
+    /**
+     * Scans backward from audible end while energy stays below `peakBodyRms * 0.35` (~-9 dB)
+     * in 500ms smoothed blocks. Returns the onset of a sustained (>= 1.5s) low-energy outro,
+     * or null for hard endings (`endRms >= rms * 0.7`) or tracks without a fading tail.
+     */
+    private fun detectOutroStart(
+        envelope: List<EnergyPoint>,
+        trailingSilenceMs: Long,
+        rms: Float,
+        endRms: Float,
+        peakBodyRms: Float,
+    ): Long? {
+        if (envelope.size < 100 || peakBodyRms <= SILENCE) return null
+        if (rms > 0f && endRms >= rms * 0.7f) return null
+        val trimBins = (trailingSilenceMs / 20L).toInt().coerceIn(0, envelope.size)
+        val audibleEnd = (envelope.size - trimBins).coerceAtLeast(0)
+        if (audibleEnd < 75) return null
+        val lowThreshold = peakBodyRms * 0.35f
+        val blockBins = 25 // 500ms
+        var cursor = audibleEnd
+        while (cursor >= blockBins) {
+            var sumSq = 0.0
+            for (i in cursor - blockBins until cursor) {
+                val r = envelope[i].rms.toDouble()
+                sumSq += r * r
+            }
+            val blockRms = sqrt(sumSq / blockBins).toFloat()
+            if (blockRms > lowThreshold) break
+            cursor -= blockBins
+        }
+        val lowTailBins = audibleEnd - cursor
+        // Require at least 1.5s of sustained low-energy tail and non-zero body before it
+        if (lowTailBins < 75 || cursor < 25) return null
+        return envelope[cursor].positionMs
+    }
+
+    /**
+     * Scans forward from `windowStartMs + leadingSilenceMs` with a 1-bar (or 2s) sliding window
+     * to locate the strongest upward energy/bass entry (+4.5 dB / 1.68x ratio, post >= 0.65 * peakBodyRms).
+     * Returns null when the track opens at full energy without a soft intro.
+     */
+    private fun detectIntroDrop(
+        envelope: List<EnergyPoint>,
+        lowEnvelope: List<EnergyPoint>,
+        leadingSilenceMs: Long,
+        peakBodyRms: Float,
+        grid: ExtendedBeatGrid?,
+    ): Long? {
+        if (envelope.size < 100 || peakBodyRms <= SILENCE) return null
+        val leadBins = (leadingSilenceMs / 20L).toInt().coerceIn(0, envelope.size)
+        val winBins = if (grid != null && grid.periodMs.isFinite() && grid.periodMs > 0.0) {
+            (grid.periodMs * 4.0 / 20.0).toInt().coerceIn(50, 200) // 1 bar (1s..4s)
+        } else 100 // 2s
+        if (envelope.size - leadBins < winBins * 2) return null
+
+        val minPostRms = peakBodyRms * 0.65f
+        val stepRatio = 1.68f // ~+4.5 dB
+        // If the very first audible window is already at full body energy, there is no soft intro to skip.
+        val firstRms = windowRms(envelope, leadBins, leadBins + winBins)
+        if (firstRms >= minPostRms * 0.92f) return null
+
+        val stepBins = (winBins / 4).coerceAtLeast(10)
+        var bestScore = 0f
+        var bestPosMs: Long? = null
+        var i = leadBins + winBins
+        while (i + winBins <= envelope.size) {
+            val preRms = windowRms(envelope, i - winBins, i)
+            val postRms = windowRms(envelope, i, i + winBins)
+            val preLow = windowRms(lowEnvelope, i - winBins, i)
+            val postLow = windowRms(lowEnvelope, i, i + winBins)
+            if (postRms >= minPostRms) {
+                val rmsRatio = if (preRms > SILENCE) postRms / preRms else if (postRms > SILENCE) 10f else 1f
+                val lowRatio = if (preLow > SILENCE) postLow / preLow else if (postLow > SILENCE) 10f else 1f
+                val maxRatio = maxOf(rmsRatio, lowRatio)
+                if (maxRatio >= stepRatio) {
+                    val score = maxRatio * (postRms / peakBodyRms)
+                    if (score > bestScore) {
+                        bestScore = score
+                        bestPosMs = envelope[i].positionMs
+                    }
+                }
+            }
+            i += stepBins
+        }
+        return bestPosMs
+    }
+
+    private fun windowRms(env: List<EnergyPoint>, from: Int, to: Int): Float {
+        if (to <= from) return 0f
+        var sumSq = 0.0
+        for (i in from until to) {
+            val r = env[i].rms.toDouble()
+            sumSq += r * r
+        }
+        return sqrt(sumSq / (to - from)).toFloat()
     }
 
     private fun detectPhrase(envelope: List<EnergyPoint>, grid: ExtendedBeatGrid?): Pair<Float, Long> {

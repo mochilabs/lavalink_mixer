@@ -137,9 +137,11 @@ internal object AutomixRecipeBuilder {
         beatPeriodSamples: Double?,
     ): TransitionRecipe {
         val f = fadeSamples.coerceAtLeast(1L)
+        val preLead = base.preLeadSamples.coerceAtLeast(0L)
         val dryCut = outgoingCutSample(f, axes, beatPeriodSamples)
         val swapRamp = swapRampSamples(f)
-        val w = swapPoint(f, axes, swapHint, beatPeriodSamples, dryCut, swapRamp)
+        val localSwapHint = swapHint?.let { (it - preLead).coerceAtLeast(0L) }
+        val w = swapPoint(f, axes, localSwapHint, beatPeriodSamples, dryCut, swapRamp)
         val list = ArrayList<ParamAutomation>(32)
         addVolume(list, f, axes, w, dryCut, swapRamp)
         addEq(list, f, axes.eq, w, swapRamp)
@@ -148,12 +150,51 @@ internal object AutomixRecipeBuilder {
             ?: addNoise(list, f, axes.filter, beatPeriodSamples)
             ?: addDistance(list, f, axes.filter)
         addLateEntry(list, f, axes.effect, dryCut)
+        val shifted = if (preLead > 0L) shiftAutomations(list, preLead) else list
+        val subDequeueOffset = computeSubDequeueOffset(shifted, preLead, f, axes)
         return base.copy(
-            automations = list,
+            automations = shifted,
             fadeSamples = f,
+            preLeadSamples = preLead,
+            subDequeueOffsetSamples = subDequeueOffset,
             axes = axes,
             effect = effect,
         )
+    }
+
+    private fun shiftAutomations(list: List<ParamAutomation>, offset: Long): List<ParamAutomation> = list.map { a ->
+        when (a) {
+            is ParamAutomation.VolumeRamp -> a.copy(startSample = a.startSample + offset, endSample = a.endSample + offset)
+            is ParamAutomation.FilterCutoff -> a.copy(startSample = a.startSample + offset, endSample = a.endSample + offset)
+            is ParamAutomation.EqBandRamp -> a.copy(startSample = a.startSample + offset, endSample = a.endSample + offset)
+            is ParamAutomation.EffectSend -> a.copy(startSample = a.startSample + offset, endSample = a.endSample + offset)
+            is ParamAutomation.DryCut -> a.copy(atSample = a.atSample + offset)
+            is ParamAutomation.CutIn -> a.copy(atSample = a.atSample + offset)
+            is ParamAutomation.BassCut -> a.copy(atSample = a.atSample + offset)
+        }
+    }
+
+    /**
+     * Single source of truth for when Deck B PCM begins dequeuing from [SiphonQueue]:
+     * the latest incoming [ParamAutomation.CutIn] (e.g. `CENTER_CUT`, `TAPE_STOP`, `REVERB_OUT_END`,
+     * `CUT_IN_FADE_OUT`), or `preLead + f / 2` for `FADE_IN_FADE_OUT`, otherwise [preLead].
+     */
+    private fun computeSubDequeueOffset(
+        automations: List<ParamAutomation>,
+        preLead: Long,
+        f: Long,
+        axes: ResolvedAxes,
+    ): Long {
+        var entry = preLead
+        if (axes.volume == VolumeMode.FADE_IN_FADE_OUT) {
+            entry = max(entry, preLead + f / 2)
+        }
+        for (a in automations) {
+            if (a is ParamAutomation.CutIn && a.target == TrackTarget.INCOMING && a.atSample > entry) {
+                entry = a.atSample
+            }
+        }
+        return entry.coerceIn(preLead, preLead + f)
     }
 
     /**

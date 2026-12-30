@@ -125,6 +125,18 @@ Content-Type: application/json
 {"normalization":{"enabled":true,"targetLufs":-14}}
 ```
 
+헤드폰용 공간음향은 추가 분석 없이 재생 중인 곡에 바로 적용됩니다. 공지 음성에는 적용되지 않습니다.
+
+```http
+PATCH /mixer/123456789012345678
+Authorization: <Lavalink password>
+Content-Type: application/json
+
+{"spatial":{"enabled":true,"intensity":0.7,"hrtf":"natural"}}
+```
+
+사용자에게 보여 줄 HRTF 이름 목록은 `GET /mixer/hrtfs`에서 가져옵니다.
+
 설정 응답이 성공해도 현재 곡과 다음 곡의 분석 결과가 이미 준비된 것은 아닙니다. 추가 디코딩은 CPU·네트워크·분석 워커를 사용합니다. 처음에는 일반 크로스페이드로 연동을 확인하고 BPM·무음·정규화를 차례로 켜면 문제 지점을 구분하기 쉽습니다.
 
 ## 5. 길드별 제어 상태 유지

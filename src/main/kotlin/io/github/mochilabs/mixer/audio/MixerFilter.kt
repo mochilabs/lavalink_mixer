@@ -31,6 +31,8 @@ import kotlin.math.abs
  * for ramps >= 80ms. When idle (main=1, sub=0) chunks pass through
  * unmodified.
  *
+ * With spatial audio on, [SpatialProcessor] then renders the music mix, and announcements join after it.
+ *
  * Never lets mixer bugs break main output: a mixer exception degrades to
  * passthrough (logged, throttled) while the chunk still goes downstream —
  * the worst case is unmixed audio, never silence.
@@ -52,6 +54,9 @@ class MixerFilter(
     private var subScratch = emptyArray<FloatArray>()
     private var parallelScratch = emptyArray<FloatArray>()
     private var overlayScratch = emptyArray<FloatArray>()
+    /** Announcement audio kept out of the music mix while spatial audio runs; null when there is none. */
+    private var heldVoice: Array<FloatArray>? = null
+    private var voiceScratch = emptyArray<FloatArray>()
     private val crossoverMain = CrossoverLR4()
     private val crossoverSub = CrossoverLR4()
     private var scratchMainLow = emptyArray<FloatArray>()
@@ -99,6 +104,29 @@ class MixerFilter(
         // dead audio anyway, so leave its chunk untouched.
         if (!mixer.isFeeder(feederId)) return
 
+        val spatial = input.size >= 2 && mixer.spatial.isActive
+        heldVoice = null
+        mixSources(mixer, gains, spatial, input, offset, length)
+        if (!spatial) return
+        mixer.spatial.process(input, offset, length, mixer.mainTrack())
+        val voice = heldVoice
+        for (c in 0..1) {
+            val channel = input[c]
+            val v = voice?.get(c)
+            for (i in 0 until length) {
+                val sample = channel[offset + i] + (v?.get(i) ?: 0f)
+                channel[offset + i] = softLimitSample(sample)
+            }
+        }
+    }
+
+    /**
+     * Mixes main, secondary, overlays, and effect tails into [input]. With [holdVoice], announcements go
+     * to [heldVoice] instead, so they stay dry and keep their left/right placement.
+     */
+    private fun mixSources(
+        mixer: GuildMixer, gains: Gains, holdVoice: Boolean, input: Array<FloatArray>, offset: Int, length: Int,
+    ) {
         // Realtime tail watch runs on the raw main input, before gains.
         mixer.realtimeTailAmp()?.let { thresholdAmp ->
             var peak = 0f
@@ -163,7 +191,7 @@ class MixerFilter(
                     }
                 }
             }
-            if (!busIdle) addEffectTail(mixer, input, offset, length)
+            if (!busIdle) addEffectTail(mixer, gains, input, offset, length)
             return
         }
 
@@ -193,11 +221,11 @@ class MixerFilter(
         }
 
         // Sum each parallel overlay's siphon at its fade-ramp gain.
-        val parallel = if (parallels.isEmpty()) null else {
+        val overlayMix = if (parallels.isEmpty()) null else {
             parallelScratch = ensureScratch(parallelScratch, input.size, length)
             parallelScratch.also { scratch -> scratch.forEach { it.fill(0f, 0, length) } }
         }
-        if (parallel != null) {
+        if (overlayMix != null) {
             overlayScratch = ensureScratch(overlayScratch, input.size, length)
             val buf = overlayScratch
             for (slot in parallels) {
@@ -209,16 +237,16 @@ class MixerFilter(
                     val srcR = if (hasRight) buf[1] else buf[0]
                     when (slot.channel) {
                         AnnounceChannel.LEFT -> {
-                            val pc = parallel[0]
+                            val pc = overlayMix[0]
                             for (i in 0 until length) pc[i] += srcL[i] * g
                         }
                         AnnounceChannel.RIGHT -> {
-                            val pc = parallel[1]
+                            val pc = overlayMix[1]
                             for (i in 0 until length) pc[i] += srcR[i] * g
                         }
                         AnnounceChannel.BOTH -> {
-                            val pc0 = parallel[0]
-                            val pc1 = parallel[1]
+                            val pc0 = overlayMix[0]
+                            val pc1 = overlayMix[1]
                             for (i in 0 until length) {
                                 pc0[i] += srcL[i] * g
                                 pc1[i] += srcR[i] * g
@@ -227,13 +255,16 @@ class MixerFilter(
                     }
                 } else {
                     for (c in input.indices) {
-                        val pc = parallel[c]
+                        val pc = overlayMix[c]
                         val bc = buf[c]
                         for (i in 0 until length) pc[i] += bc[i] * g
                     }
                 }
             }
         }
+
+        if (holdVoice) holdVoice(mixer, gains, sub, overlayMix, length)
+        val parallel = if (holdVoice) null else overlayMix
 
         if (recipe != null && recipe.axes != null && input.size >= 2) {
             val chunkStart = mixer.xfadeRecipeSampleAt(endChainSample - length)
@@ -307,7 +338,7 @@ class MixerFilter(
                     channel[i] = softLimit(sum)
                 }
             }
-            if (!busIdle) addEffectTail(mixer, input, offset, length)
+            if (!busIdle) addEffectTail(mixer, gains, input, offset, length)
             return
         }
 
@@ -321,14 +352,30 @@ class MixerFilter(
                 channel[i] = softLimit(sum)
             }
         }
-        if (!busIdle) addEffectTail(mixer, input, offset, length)
+        if (!busIdle) addEffectTail(mixer, gains, input, offset, length)
+    }
+
+    /** Moves the sequential announcement out of [sub] and joins it with [overlayMix] in [heldVoice]. */
+    private fun holdVoice(
+        mixer: GuildMixer, gains: Gains, sub: Array<FloatArray>, overlayMix: Array<FloatArray>?, length: Int,
+    ) {
+        val sequential = mixer.isOverlayActive()
+        if (!sequential && overlayMix == null) return
+        voiceScratch = ensureScratch(voiceScratch, sub.size, length)
+        for (c in sub.indices) {
+            val out = voiceScratch[c]
+            val p = overlayMix?.get(c)
+            for (i in 0 until length) out[i] = (if (sequential) sub[c][i] * gains.sub else 0f) + (p?.get(i) ?: 0f)
+            if (sequential) sub[c].fill(0f, 0, length)
+        }
+        heldVoice = voiceScratch
     }
 
     /**
      * Adds the effect bus's ringing tail to a chunk the simple path just mixed. The tail outlives the
      * recipe that made it (and the filter that started it), so every feeder chain checks the bus.
      */
-    private fun addEffectTail(mixer: GuildMixer, input: Array<FloatArray>, offset: Int, length: Int) {
+    private fun addEffectTail(mixer: GuildMixer, gains: Gains, input: Array<FloatArray>, offset: Int, length: Int) {
         val bus = mixer.effectBus
         val track = mixer.mainTrack()
         var done = 0
@@ -338,7 +385,10 @@ class MixerFilter(
             for (c in input.indices) {
                 val channel = input[c]
                 val wet = bus.wet[minOf(c, 1)]
-                for (i in 0 until n) channel[offset + done + i] = softLimit(channel[offset + done + i] + wet[i])
+                for (i in 0 until n) {
+                    val duck = gains.duckFrom + (gains.duck - gains.duckFrom) * (done + i + 1) / length
+                    channel[offset + done + i] = softLimit(channel[offset + done + i] + wet[i] * duck)
+                }
             }
             done += n
         }

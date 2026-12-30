@@ -32,9 +32,19 @@ internal class SubDeck(
 
     val mainGain = GainRamp(1f)
     val subGain = GainRamp(0f)
+    /**
+     * Music level under announcements. [mainGain] follows it, except during a crossfade, whose fade
+     * gains are multiplied by it instead. Its target is the level music must return to after a fade.
+     */
+    val duck = GainRamp(1f)
+
+    fun duckTo(level: Float, samples: Int) {
+        duck.rampTo(level, samples)
+        mainGain.rampTo(level, samples)
+    }
 
     fun resetGainsLocked() {
-        mainGain.setNow(1f)
+        mainGain.setNow(duck.target)
         subGain.setNow(0f)
     }
 

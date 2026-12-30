@@ -44,6 +44,7 @@
 | 음량 정규화 | `NormalizationGainTest`, `NormalizationBaselineTest`, `NormalizationIntegrationTest` |
 | BPM, 비트 매칭, Adaptive Automix, DSP | `RealFftTest`, `BpmDetectorTest`, `BpmPrecisionTest`, `BpmGridTest`, `BpmIntegrationTest`, `BpmOctaveTest`, `DownbeatDetectorTest`, `PhraseDetectionTest`, `BeatMatchIntegrationTest`, `BeatMatchOutputTest`, `TempoStretcherTest`, `LinkedTimescaleFilterTest`, `TempoEnvelopeTest`, `AdaptiveRecoveryIntegrationTest`, `AdaptiveRuntimeTest`, `AdaptiveTransitionRaceTest`, `TransitionFeaturesTest`, `AdaptiveTransitionPlannerTest`, `AutomixBoundaryMatrixTest`, `TransitionRecipeTest`, `TransitionMemoryTest`, `BassSwapIntegrationTest`, `CrossoverLR4Test` |
 | 오토믹스 축·레시피·이펙트 | `AutomixRecipeBuilderTest`, `AutomixAxisSelectorTest`, `AutomixPlanningTest`, `Crossover3BandLR4Test`, `TransitionEffectsDspTest`, `TransitionEffectBusTest`, `MixerFilterAutomixTest`, `TransitionRecipeAutomixLookupTest` |
+| 공간음향 | `SpatialProcessorTest`, `HrirSpatialTest`, `MixerFilterTest` |
 | simple 모드 출력의 비트 동일 유지 | `SimpleModeGoldenTest` (의도했을 때만 `GOLDEN_UPDATE=1 ./gradlew test --tests '*SimpleModeGoldenTest'`로 `src/test/resources/golden/simple-mode.txt` 갱신) |
 
 ### 테스트 작성 시 주의사항
@@ -78,6 +79,10 @@ logging:
 > 시작 요약 로그가 찍힌 뒤에 네이티브 디코더 오류가 발생하면 최종 비트매칭 결과나 `overlapEnd` 폴백 필드가 바뀔 수 있으므로 경고(`WARN`) 및 `overlapEnd` 필드를 함께 점검하세요.
 
 ---
+
+## 공간음향 프리셋
+
+`src/main/resources/mixer-hrtf/`의 WAV는 `tools/build_bundled_hrtf.py`가 파일 첫머리에 적힌 데이터셋으로 생성합니다. 프리셋을 바꾸려면 스크립트를 고쳐 다시 실행합니다. 새로 추가할 때는 `HrtfLibrary.BUNDLED`, 두 README, 같은 폴더의 `NOTICE.txt`에도 적습니다. 재배포가 허용된 데이터만 동봉합니다. `processResources`는 `.properties`만 필터링합니다. WAV까지 필터링하면 파일이 깨집니다. `tools/capture_hrtf.py`는 가상화 기능을 개인용으로 측정하는 도구입니다.
 
 ## 빌드 버전 및 API 스키마 관리
 

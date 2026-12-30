@@ -88,6 +88,7 @@ data class MixerPatchRequest(
     val normalization: NormalizationPatch? = null,
     val silenceSkip: SilenceSkipPatch? = null,
     val key: KeyPatch? = null,
+    val spatial: SpatialPatch? = null,
 )
 
 @Serializable
@@ -115,6 +116,17 @@ data class SilenceSkipPatch(
 
 @Serializable
 data class KeyPatch(val enabled: Boolean? = null, val scanMs: Long? = null)
+
+/** Binaural spatial audio; [intensity] is clamped to 0..1, [hrtf] is a name from `GET /mixer/hrtfs`. */
+@Serializable
+data class SpatialPatch(val enabled: Boolean? = null, val intensity: Float? = null, val hrtf: String? = null)
+
+/** One selectable HRTF; [source] is `builtin`, `bundled`, or `folder`. */
+@Serializable
+data class HrtfEntry(val name: String, val source: String)
+
+@Serializable
+data class HrtfListResponse(val hrtfs: List<HrtfEntry>)
 
 /** Axes automix chose for the transition that is running now. */
 @Serializable
@@ -198,6 +210,10 @@ data class MixerState(
     /** Highest epoch the mixer has accepted (v2 protocol bookkeeping). */
     val lastKnownEpoch: Long,
     val normalizationEnabled: Boolean,
+    val spatialEnabled: Boolean,
+    val spatialIntensity: Float,
+    /** Selected HRTF; `aura` is the built-in head model. */
+    val spatialHrtf: String,
     val silenceEnabled: Boolean,
     val silenceThresholdDb: Float,
     val tailConfirmMs: Long,
@@ -373,6 +389,11 @@ class MixerRestHandler(private val plugin: MixerPlugin) {
         return ResponseEntity.accepted().body(mapOf("accepted" to plugin.getOrCreate(guildId).requestPreanalysis(track)))
     }
 
+    /** Names for `spatial.hrtf`: the built-in model, the bundled sets, and the server's HRTF folder as it is now. */
+    @GetMapping("/mixer/hrtfs")
+    fun hrtfs(): ResponseEntity<HrtfListResponse> =
+        ResponseEntity.ok(HrtfListResponse(plugin.hrtfs.list().map { HrtfEntry(it.name, it.source.wireName) }))
+
     @GetMapping("/mixer/state")
     fun state(@RequestParam guildId: Long): ResponseEntity<MixerState> {
         return stateById(guildId.toString(), guildId)
@@ -400,6 +421,9 @@ class MixerRestHandler(private val plugin: MixerPlugin) {
                 state = mixer.playbackState.name,
                 lastKnownEpoch = mixer.lastKnownEpoch,
                 normalizationEnabled = mixer.normalizationEnabled,
+                spatialEnabled = mixer.spatialEnabled,
+                spatialIntensity = mixer.spatialIntensity,
+                spatialHrtf = mixer.spatialHrtf,
                 silenceEnabled = mixer.silenceSkipEnabled,
                 silenceThresholdDb = mixer.silenceThresholdDb,
                 tailConfirmMs = mixer.tailConfirmMs,
@@ -481,14 +505,16 @@ class MixerRestHandler(private val plugin: MixerPlugin) {
         val n = body.normalization
         val si = body.silenceSkip
         val k = body.key
-        if (c == null && n == null && si == null && k == null) {
-            throw ResponseStatusException(HttpStatus.BAD_REQUEST, "Nothing to update (send crossfade, normalization, silenceSkip, or key)")
+        val sp = body.spatial
+        if (c == null && n == null && si == null && k == null && sp == null) {
+            throw ResponseStatusException(HttpStatus.BAD_REQUEST, "Nothing to update (send crossfade, normalization, silenceSkip, key, or spatial)")
         }
         if ((c != null && c.enabled == null && c.durationMs == null && c.curve == null && c.mode == null) ||
             (n != null && n.enabled == null && n.targetLufs == null) ||
             (si != null && si.enabled == null && si.thresholdDb == null && si.minSoundMs == null &&
                 si.headScanMs == null && si.tailScanMs == null && si.tailConfirmMs == null) ||
-            (k != null && k.enabled == null && k.scanMs == null)
+            (k != null && k.enabled == null && k.scanMs == null) ||
+            (sp != null && sp.enabled == null && sp.intensity == null && sp.hrtf == null)
         ) {
             throw ResponseStatusException(HttpStatus.BAD_REQUEST, "A section was sent with no fields to update")
         }
@@ -501,6 +527,10 @@ class MixerRestHandler(private val plugin: MixerPlugin) {
             CrossfadeMode.fromWire(it) ?: throw ResponseStatusException(
                 HttpStatus.BAD_REQUEST, "Unknown crossfade mode '$it' (use 'simple' or 'automix')",
             )
+        }
+        val hrtf = sp?.hrtf?.let {
+            try { plugin.hrtfs.select(it) }
+            catch (e: IllegalArgumentException) { throw ResponseStatusException(HttpStatus.BAD_REQUEST, e.message, e) }
         }
         val mixer = plugin.getOrCreate(id)
         if (c != null) {
@@ -521,6 +551,7 @@ class MixerRestHandler(private val plugin: MixerPlugin) {
             )
         }
         if (k != null) mixer.updateKey(k.enabled, k.scanMs)
+        if (sp != null) mixer.updateSpatial(sp.enabled, sp.intensity, hrtf)
         return stateById(guildId, id)
     }
 

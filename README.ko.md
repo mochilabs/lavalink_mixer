@@ -17,6 +17,7 @@
 - 같은 전략이 길드에서 연속으로 반복되지 않게 하는 전환 기억.
 - 곡 앞뒤 무음 제거와 실시간 끝무음 감지.
 - EBU R128 음량 측정과 설정한 목표 음량까지 감쇠. 기본 목표는 -14 LUFS.
+- 옵트인 헤드폰용 공간음향: 프리셋 7종과 직접 준비한 HRTF 파일 지원. 악기를 스테레오 위치에 따라 벌려 배치.
 - 음악 덕킹과 좌우 채널 선택을 지원하는 순차·병렬 공지 오디오.
 - 에포크와 멱등성 키를 사용하는 프로토콜 v2 큐 제어.
 
@@ -99,6 +100,12 @@ mixer:
   normalizationEnabled: false
   targetLufs: -14.0
 
+  # 공간음향 (헤드폰용 바이노럴)
+  spatialEnabled: false
+  spatialIntensity: 0.7         # 0.0 ~ 1.0
+  spatialHrtf: aura             # 기본 프리셋: aura, natural, vivid, lounge, room, direct, compact 또는 파일 이름
+  spatialHrtfDir: hrtf          # 직접 준비한 HRTF WAV 폴더
+
   # 무음 제거
   silenceSkipEnabled: false
   silenceThresholdDb: -60.0
@@ -127,6 +134,51 @@ mixer:
 다음 곡이 로컬 파일이 아니면 크로스페이드는 이전 곡이 끝나기 최소 `handoffBridgeMs` 전에 끝납니다. 핸드오프 때 다음 곡은 스트림을 다시 여는데, 그동안 이미 믹싱된 이전 곡 뒤쪽 오디오가 재생되므로 느린 소스에서도 소리가 끊기지 않습니다. `0`으로 두면 전체 구간을 쓰는 대신 느린 소스에서 짧게 끊길 수 있습니다. 별도 REST 설정 API는 없습니다.
 
 ## 곡 전환 및 오디오 처리
+
+### 공간음향 켜기
+
+```http
+PATCH /mixer/123456789012345678
+{"spatial":{"enabled":true,"intensity":0.7}}
+```
+
+기본 설정에서는 스테레오 음악을 뒤쪽과 위쪽의 가상 스피커로 업믹스하고 작은 방의 초기 반사음을 더한 뒤, 머리 모델로 두 채널에 렌더링합니다. 재생 중인 곡에 150 ms 안에 적용되고 크로스페이드 중에도 이어지며 추가 디코딩이 없습니다. `intensity`는 0–1로 제한됩니다. 보컬과 저음은 가운데에 남고 공지 음성에는 적용하지 않습니다.
+
+#### 프리셋과 HRTF 고르기
+
+HRTF는 각 방향의 소리가 두 귀에 어떻게 도달하는지 나타내는 데이터입니다. 목록을 확인하고 길드별로 이름을 지정합니다.
+
+```http
+GET /mixer/hrtfs
+
+PATCH /mixer/123456789012345678
+{"spatial":{"enabled":true,"hrtf":"natural"}}
+```
+
+| 프리셋 | 소리 | 구성 |
+| --- | --- | --- |
+| `aura` | 원음은 그대로 두고 천장·룸 효과를 두름. CPU 최소, 지연 없음 (기본값) | 내장 머리 모델 |
+| `natural` | 원곡 음색에 가장 가깝고 악기가 벌어짐. 음악에 무난한 선택 | 넓은 패닝, KU100 HRTF 15%, 은은한 방 울림 |
+| `vivid` | `natural`보다 넓고 트였으며 가운데가 또렷하고 고음이 화사함 | 넓은 패닝, KU100 HRTF 12%, 더 큰 방 울림, 음색 곡선 |
+| `lounge` | 차분한 청음실의 스피커로 듣는 느낌 | BBC R&D 청음실, KU100 |
+| `room` | 울림이 더 있는 방의 스피커. 소리가 머리 밖에서 들림 | SADIE II 방 응답, KU100 |
+| `direct` | 울림 없이 건조하고 또렷함 | SADIE II 무향실, KU100 |
+| `compact` | 다른 더미 헤드의 건조한 소리. `direct`가 귀에 안 맞을 때 | MIT KEMAR, 무향실 |
+
+직접 추가하려면 Lavalink 작업 디렉터리의 `hrtf` 폴더(`spatialHrtfDir`)에 WAV를 넣습니다. `.wav`를 뺀 파일 이름이 HRTF 이름이 됩니다. 재시작 없이 목록에 나타나며, 동봉된 세트와 이름이 같으면 폴더의 파일을 씁니다. PCM 16/24/32비트와 32비트 float, 8–384 kHz의 두 가지 배열을 지원합니다.
+
+| 채널 수 | 내용 | 렌더링 |
+| --- | --- | --- |
+| 14 | HeSuVi 7.1 HRIR 배열 | 음악을 7.1로 업믹스합니다. 각 소리를 스테레오 위치에 따라 넓은 호 위의 한 점에 놓고, 공간음은 옆과 뒤로 보냅니다. 약 140 Hz 아래 저음은 그대로 통과합니다. `intensity`는 호의 넓이와 공간음의 양입니다. 세트 고유의 음색 변화는 보정합니다. |
+| 4 | 스테레오 기기의 임펄스 응답. L→L, L→R, R→L, R→R 순서(입력→출력) | 업믹스 없이 좌우를 그대로 컨볼루션합니다. `intensity`는 0.25를 넘으면 차이가 없습니다. |
+
+`tools/capture_hrtf.py`로 본인 PC에서 실행 중인 7.1 헤드폰 가상화 기능을 측정해 14채널 파일을 만들 수 있습니다. 절차는 파일 첫머리에 있습니다.
+
+응답은 0.5초로 자르고 입력과 비슷한 음량으로 맞춥니다. 없는 이름이나 쓸 수 없는 파일은 400을 반환하며 아무것도 바꾸지 않습니다. 기본값 `spatialHrtf`를 쓸 수 없으면 경고를 남기고 `aura`로 동작합니다. `aura` 외에는 오디오가 43 ms(14채널) 또는 11 ms(4채널) 늦어집니다. 악기는 스테레오 위치와 음높이로 나누므로 같은 자리에 믹싱된 악기는 함께 움직입니다. AI 음원 분리는 쓰지 않습니다. 임펄스 응답에는 기기의 고정된 선형 특성만 담기며, 곡에 따라 달라지는 처리는 담기지 않습니다.
+
+동봉된 세트는 별도 조건을 따르는 제3자 데이터입니다. KEMAR는 © 1994 MIT Media Lab(인용 조건 무료 사용), SADIE II는 © University of York(Apache-2.0), BBC R&D BRIR은 CC BY-SA 4.0입니다. 출처와 인용 정보는 JAR에도 포함되는 [NOTICE.txt](src/main/resources/mixer-hrtf/NOTICE.txt)에 있습니다.
+
+Dolby Atmos는 아닙니다. 소스와 Discord 음성이 모두 스테레오라 디코딩할 Atmos 객체가 없으며, 스테레오 믹스를 가상화한 효과입니다. 헤드폰용이라 스피커에서는 효과가 약하거나 음색이 달라질 수 있고, 모노 출력에서는 사라집니다.
 
 ### 오토믹스 켜기
 
@@ -219,7 +271,7 @@ Content-Type: application/json
 
 `POST /mixer/announce`에 인코딩된 트랙이나 소스 식별자를 보냅니다. 서버에 구성한 TTS 소스의 오디오를 포함해 제공된 음성을 재생하며, 플러그인 자체가 음성을 합성하지는 않습니다.
 
-순차 공지는 크로스페이드와 서브 플레이어를 공유하며 사용 중이면 기다립니다. 병렬 공지는 별도 플레이어를 사용하고 `maxParallelOverlays`의 제한을 받습니다. 두 모드 모두 `channel: "both"`, `"left"`, `"right"`를 지원하며 메인 음악을 덕킹합니다. 그 밖의 `channel` 값은 양쪽 채널로 재생됩니다. 메인 플레이어에 재생 중인 트랙이 없어도 공지가 재생됩니다. 이때 플러그인이 내부 무음 트랙(식별자 `lavalink-mixer:idle-carrier`, URI `mixer://idle-carrier`, `isStream: true`)을 재생해 필터 체인을 돌리고, 마지막 공지가 끝나고 약 1초 뒤에 멈춥니다. Lavalink는 이 트랙의 `TrackStartEvent`와 `TrackEndEvent`(종료 사유 `stopped`)를 클라이언트에 그대로 보내며 플러그인이 막을 수 없으므로, 봇은 트랙 식별자가 `lavalink-mixer:idle-carrier`인 이벤트를 무시하고 큐 항목으로 취급하지 않아야 합니다. 봇이 재생하는 트랙은 무음 트랙을 즉시 대체합니다. 무음 트랙이 돌 때 `noReplace=true`로 재생을 요청하면 Lavalink가 무시하므로, 공지가 나갈 수 있는 길드에서는 `noReplace`를 쓰지 마세요. 공지에는 음성 채널 연결과 일시정지가 아닌 플레이어가 필요합니다. `/mixer/announce/cancel`은 재생 중인 순차 공지를 중단합니다. 대기 공지는 `DELETE /mixer/announce/queue?guildId=...`로 따로 비웁니다.
+순차 공지는 크로스페이드와 서브 플레이어를 공유하며 사용 중이면 기다립니다. 병렬 공지는 별도 플레이어를 사용하고 `maxParallelOverlays`의 제한을 받습니다. 두 모드 모두 `channel: "both"`, `"left"`, `"right"`를 지원하며 메인 음악을 덕킹합니다. 그 밖의 `channel` 값은 양쪽 채널로 재생됩니다. 선택 값인 `duckLevel`은 그 공지가 나오는 동안의 음악 크기이며, 그 사이에 시작된 트랙에도 적용됩니다. 메인 플레이어에 재생 중인 트랙이 없어도 공지가 재생됩니다. 이때 플러그인이 내부 무음 트랙(식별자 `lavalink-mixer:idle-carrier`, URI `mixer://idle-carrier`, `isStream: true`)을 재생해 필터 체인을 돌리고, 마지막 공지가 끝나고 약 1초 뒤에 멈춥니다. Lavalink는 이 트랙의 `TrackStartEvent`와 `TrackEndEvent`(종료 사유 `stopped`)를 클라이언트에 그대로 보내며 플러그인이 막을 수 없으므로, 봇은 트랙 식별자가 `lavalink-mixer:idle-carrier`인 이벤트를 무시하고 큐 항목으로 취급하지 않아야 합니다. 봇이 재생하는 트랙은 무음 트랙을 즉시 대체합니다. 무음 트랙이 돌 때 `noReplace=true`로 재생을 요청하면 Lavalink가 무시하므로, 공지가 나갈 수 있는 길드에서는 `noReplace`를 쓰지 마세요. 공지에는 음성 채널 연결과 일시정지가 아닌 플레이어가 필요합니다. `/mixer/announce/cancel`은 재생 중인 순차 공지를 중단합니다. 대기 공지는 `DELETE /mixer/announce/queue?guildId=...`로 따로 비웁니다.
 
 ## 큐 프로토콜 v2
 
@@ -277,7 +329,8 @@ Content-Type: application/json
 
 | 메서드 | 경로 | 요청 |
 | --- | --- | --- |
-| `PATCH` | `/mixer/{guildId}` | 부분 업데이트이며 모든 섹션과 필드가 선택입니다: `{ crossfade?: { enabled?, durationMs?, curve?, mode? }, normalization?: { enabled?, targetLufs? }, silenceSkip?: { enabled?, thresholdDb?, minSoundMs?, headScanMs?, tailScanMs?, tailConfirmMs? }, key?: { enabled?, scanMs? } }`. 길이 500–30000 ms, 커브 `equalPower`/`linear`/`sCurve`, 모드 `simple`/`automix`. 빈 본문이나 알 수 없는 커브·모드는 400을 반환하며 아무것도 바꾸지 않습니다. |
+| `PATCH` | `/mixer/{guildId}` | 부분 업데이트이며 모든 섹션과 필드가 선택입니다: `{ crossfade?: { enabled?, durationMs?, curve?, mode? }, normalization?: { enabled?, targetLufs? }, silenceSkip?: { enabled?, thresholdDb?, minSoundMs?, headScanMs?, tailScanMs?, tailConfirmMs? }, key?: { enabled?, scanMs? }, spatial?: { enabled?, intensity?, hrtf? } }`. 길이 500–30000 ms, 커브 `equalPower`/`linear`/`sCurve`, 모드 `simple`/`automix`. 빈 본문이나 알 수 없는 커브·모드·HRTF는 400을 반환하며 아무것도 바꾸지 않습니다. |
+| `GET` | `/mixer/hrtfs` | 없음. `spatial.hrtf`에 쓸 수 있는 이름 목록 `{ hrtfs: [{ name, source }] }`. source는 `builtin`, `bundled`, `folder` |
 | `POST` | `/mixer/announce` | `{ guildId, identifier?, encodedTrack?, duckLevel?, gain?, mode?, channel? }`, HTTP 202 |
 | `POST` | `/mixer/announce/cancel` | `{ guildId }` |
 | `DELETE` | `/mixer/announce/queue?guildId=...` | 길드 ID 쿼리 |
@@ -458,4 +511,4 @@ CI와 같은 JDK 17을 사용합니다. 현재 코드는 Kotlin 2.1.20과 Gradle
 
 ## 라이선스
 
-[Unlicense](UNLICENSE)에 따라 퍼블릭 도메인으로 배포합니다.
+[Unlicense](UNLICENSE)에 따라 퍼블릭 도메인으로 배포합니다. 동봉된 HRTF 파일은 별도 조건을 따르는 제3자 데이터입니다. [NOTICE.txt](src/main/resources/mixer-hrtf/NOTICE.txt)를 참고하세요.

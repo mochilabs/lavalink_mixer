@@ -50,10 +50,14 @@ class MixerPlugin(
             MixerVersion.version,
             MixerVersion.PROTOCOL_VERSION,
         )
+        config.defaultHrtf() // read the file now, not on a guild's first request
         // Lets a client decode the idle carrier track from its TrackStart/TrackEnd events.
         runCatching { playerManager.registerSourceManager(SilenceSourceManager) }
         scheduler.scheduleAtFixedRate(::loop, 0, 20, TimeUnit.MILLISECONDS)
     }
+
+    /** HRTFs that guilds can select. */
+    val hrtfs: HrtfLibrary get() = config.hrtfs()
 
     fun getOrCreate(guildId: Long): GuildMixer {
         if (shuttingDown) throw MixerDestroyedException("mixer plugin is shut down")

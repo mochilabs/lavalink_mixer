@@ -283,6 +283,9 @@ components:
           description: Axes of the automix transition running now; null while none runs and for simple fades.
         duckLevel: { type: number, format: float }
         normalizationEnabled: { type: boolean }
+        spatialEnabled: { type: boolean, description: Binaural spatial audio for headphones. }
+        spatialIntensity: { type: number, format: float, minimum: 0, maximum: 1 }
+        spatialHrtf: { type: string, description: Selected HRTF from GET /mixer/hrtfs. aura is the built-in head model. }
         silenceEnabled: { type: boolean }
         silenceThresholdDb: { type: number, format: float }
         tailConfirmMs: { type: integer, format: int64 }
@@ -367,6 +370,7 @@ components:
         normalization: { $ref: '#/components/schemas/NormalizationPatch' }
         silenceSkip: { $ref: '#/components/schemas/SilenceSkipPatch' }
         key: { $ref: '#/components/schemas/KeyPatch' }
+        spatial: { $ref: '#/components/schemas/SpatialPatch' }
     CrossfadePatch:
       type: object
       properties:
@@ -412,6 +416,16 @@ components:
           type: [integer, 'null']
           format: int64
           description: Head window length, default 30000 ms. Clamped to [5000, 60000]. Omission preserves the setting.
+    SpatialPatch:
+      type: object
+      minProperties: 1
+      description: >-
+        Binaural virtual surround, height, and room rendering of the stereo music mix, for headphones.
+        Not a Dolby Atmos decoder. Applies to the playing track within 150 ms; announcements stay dry.
+      properties:
+        enabled: { type: [boolean, 'null'], description: Default false. }
+        intensity: { type: [number, 'null'], format: float, description: "Effect strength, default 0.7. Clamped to [0, 1]." }
+        hrtf: { type: [string, 'null'], description: "Name from `GET /mixer/hrtfs`. Omitted keeps the current one; an unknown name or unusable file returns 400." }
     CurrentTransitionAxes:
       type: object
       required: [volume, eq, filter, effect]
@@ -435,7 +449,10 @@ components:
         guildId: { type: string }
         identifier: { type: [string, 'null'] }
         encodedTrack: { type: [string, 'null'] }
-        duckLevel: { type: [number, 'null'], format: float }
+        duckLevel:
+          type: [number, 'null']
+          format: float
+          description: Music level while this announcement plays, clamped to [0, 1]; omitted or null uses the configured `duckLevel`. It also applies to a track that starts during the announcement.
         gain:
           type: [number, 'null']
           format: float
@@ -841,6 +858,28 @@ paths:
                   accepted: { type: boolean }
         '400': { description: Invalid guild ID or encoded track }
 
+  /mixer/hrtfs:
+    get:
+      operationId: listHrtfs
+      summary: Lists the HRTFs that `spatial.hrtf` accepts
+      description: The folder (`mixer.spatialHrtfDir`) is read on each call, so new files appear without a restart. Listed files are not validated until selected.
+      responses:
+        '200':
+          description: Available HRTFs
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [hrtfs]
+                properties:
+                  hrtfs:
+                    type: array
+                    items:
+                      type: object
+                      required: [name, source]
+                      properties:
+                        name: { type: string, examples: [natural] }
+                        source: { type: string, enum: [builtin, bundled, folder] }
   /mixer/state:
     get:
       operationId: getState

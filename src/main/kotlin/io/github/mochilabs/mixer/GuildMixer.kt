@@ -43,6 +43,11 @@ class GuildMixer(
     private val axisCache = AxisSelectionCache()
     /** Transition send effects; they outlive any one filter chain, so the mixer owns them. */
     val effectBus = TransitionEffectBus()
+    /** Spatial audio stage; its room tail also outlives any one filter chain. */
+    val spatial = SpatialProcessor(settings.spatialEnabled, settings.spatialIntensity, config.defaultHrtf().set)
+    /** Name of the selected HRTF, `aura` for the built-in head model. */
+    @Volatile var spatialHrtf: String = config.defaultHrtf().name
+        private set
     /** Outer lock serializing main.play/main.stop across doHandoff, advanceNext, and override. Never acquired while holding [lock]. */
     private val playerMutationLock = Any()
     @Volatile var main: IPlayer? = null
@@ -91,6 +96,22 @@ class GuildMixer(
             }
         }
         needsBaselineTrack?.let { scheduleBaselineAnalysis(it) }
+    }
+
+    val spatialEnabled: Boolean by settings::spatialEnabled
+    val spatialIntensity: Float by settings::spatialIntensity
+
+    /** [hrtf] comes loaded from [HrtfLibrary.select], so nothing here reads files under the lock. */
+    fun updateSpatial(
+        enabledOrNull: Boolean?, intensity: Float? = null, hrtf: HrtfLibrary.Selection? = null,
+    ) = synchronized(lock) {
+        enabledOrNull?.let { settings.spatialEnabled = it }
+        intensity?.let { settings.spatialIntensity = it.coerceIn(0f, 1f) }
+        if (hrtf != null) {
+            spatialHrtf = hrtf.name
+            spatial.useHrir(hrtf.set)
+        }
+        spatial.configure(spatialEnabled, spatialIntensity)
     }
 
     fun updateKey(enabledOrNull: Boolean?, scanMs: Long? = null) {
@@ -201,7 +222,7 @@ class GuildMixer(
         }
 
         override fun restoreUnityGainAfterStopLocked() {
-            deck.mainGain.rampTo(1f, msToSamples(duckFadeMs))
+            deck.mainGain.rampTo(deck.duck.target, msToSamples(duckFadeMs))
         }
 
         override fun syncPlayingStateOnResetLocked(playing: AudioTrack?) {
@@ -292,7 +313,6 @@ class GuildMixer(
         override val mainPlayer: IPlayer? get() = main
         override val playingTrack: AudioTrack? get() = mainTrack()
         override val overlayActive: Boolean get() = overlays.overlayActive
-        override val parallelOverlayActiveLocked: Boolean get() = overlays.hasParallelLocked
         override val destroyedLocked: Boolean get() = destroyed
         override val chainPosSamples: Long get() = chainPos.get()
         override val slotRevision: Long get() = this@GuildMixer.slotRevision
@@ -424,12 +444,11 @@ class GuildMixer(
                     }
                     val preserveStart = preservedStartTrack === track
                     preservedStartTrack = null
-                    val targetGain = if (overlays.overlayActive || overlays.hasParallelLocked) duckLevel.coerceIn(0f, 1f) else 1f
                     StartSnap(
                         crossfade.xfadeActive,
                         if (silenceSkipEnabled && !preserveStart) leadForLocked(track) else -1L,
                         if (preserveStart) 0L else fadeInMs,
-                        targetGain,
+                        deck.duck.target,
                     )
                 }
             }
@@ -753,6 +772,8 @@ class GuildMixer(
         // chunk, and blocking here stalls main-track output until Lavaplayer
         // reports the (healthy) track as stuck. GainRamp fields are volatile;
         // a race with the control plane only shifts a fade by one chunk.
+        val duckFrom = deck.duck.current
+        deck.duck.advance(samples)
         if (crossfade.xfadeActive) {
             crossfade.applyFadeGains(endOfChunk, samples)
         } else {
@@ -761,17 +782,19 @@ class GuildMixer(
         }
         mainNorm.advance(samples)
         subNorm.advance(samples)
-        return currentGains()
+        return currentGains(duckFrom)
     }
 
     /** Fader and normalization stay separate because the automix chain places the effect send between them. */
-    private fun currentGains(): Gains = Gains(
+    private fun currentGains(duckFrom: Float = deck.duck.current): Gains = Gains(
         main = deck.mainGain.current * mainNorm.current,
         sub = deck.subGain.current * subNorm.current,
         mainFader = deck.mainGain.current,
         mainNorm = mainNorm.current,
         subFader = deck.subGain.current,
         subNorm = subNorm.current,
+        duckFrom = duckFrom,
+        duck = deck.duck.current,
     )
 
     fun takeSub(samples: Int, channels: Int, out: Array<FloatArray>): Int =

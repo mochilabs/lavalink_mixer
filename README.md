@@ -17,6 +17,7 @@ A Kotlin plugin for [Lavalink v4](https://github.com/lavalink-devs/Lavalink) tha
 - Transition memory that avoids repeating the same strategy back to back in a guild.
 - Leading and trailing silence trimming, plus realtime tail-silence detection.
 - EBU R128 loudness measurement and attenuation toward a configurable target, defaulting to -14 LUFS.
+- Opt-in spatial audio for headphones: seven presets plus your own HRTF files, with instruments spread by their stereo position.
 - Sequential or parallel announcement audio with music ducking and stereo-channel selection.
 - Protocol v2 queue coordination with epochs and idempotency keys.
 
@@ -100,6 +101,12 @@ mixer:
   normalizationEnabled: false
   targetLufs: -14.0
 
+  # Spatial audio (binaural, for headphones)
+  spatialEnabled: false
+  spatialIntensity: 0.7         # 0.0 to 1.0
+  spatialHrtf: aura             # default preset: aura, natural, vivid, lounge, room, direct, compact, or a file name
+  spatialHrtfDir: hrtf          # folder with your own HRTF WAV files
+
   # Silence trimming
   silenceSkipEnabled: false
   silenceThresholdDb: -60.0
@@ -128,6 +135,51 @@ Crossfade defaults to enabled in `simple` mode. Silence trimming and normalizati
 When the incoming track is not a local file, a crossfade ends at least `handoffBridgeMs` before the outgoing track's end. The outgoing audio already mixed after that point plays while the incoming track reopens its stream at the handoff, so a slow source does not cut out. `0` keeps the full window and accepts a short gap on slow sources. It has no REST setter.
 
 ## Transitions and audio processing
+
+### Enable spatial audio
+
+```http
+PATCH /mixer/123456789012345678
+{"spatial":{"enabled":true,"intensity":0.7}}
+```
+
+By default the plugin upmixes the stereo music to virtual speakers behind and above the listener, adds the early reflections of a small room, and renders them to two channels with a head model. It applies to the current track within 150 ms, runs through crossfades, and needs no extra decode. `intensity` is clamped to 0–1. Vocals and bass stay centered, and announcements stay dry.
+
+#### Choose a preset or HRTF
+
+An HRTF describes how sound from each direction reaches the two ears. List the available ones, then select one by name per guild:
+
+```http
+GET /mixer/hrtfs
+
+PATCH /mixer/123456789012345678
+{"spatial":{"enabled":true,"hrtf":"natural"}}
+```
+
+| Preset | Sound | Made from |
+| --- | --- | --- |
+| `aura` | Height and room effects around the untouched original. Lowest CPU, no delay (default) | Built-in head model |
+| `natural` | Closest to the original tone, with instruments spread apart. A safe choice for music | Wide panning, 15% KU100 HRTF, quiet room |
+| `vivid` | Wider and airier than `natural`, clear center, brighter top | Wide panning, 12% KU100 HRTF, more room, tone curve |
+| `lounge` | Speakers in a calm listening room | BBC R&D listening room, KU100 |
+| `room` | Speakers in a livelier room, clearly outside the head | SADIE II room response, KU100 |
+| `direct` | Dry and precise, no room | SADIE II anechoic, KU100 |
+| `compact` | Dry, with a different dummy head; try it if `direct` does not suit your ears | MIT KEMAR, anechoic |
+
+To add your own, put WAV files in the folder `hrtf` in Lavalink's working directory (`spatialHrtfDir`). The name is the file name without `.wav`. New files appear without a restart, and a file wins over a bundled set of the same name. Two layouts work, in PCM 16/24/32-bit or 32-bit float at 8 to 384 kHz:
+
+| Channels | Content | Rendering |
+| --- | --- | --- |
+| 14 | HeSuVi 7.1 HRIR layout | The music is upmixed to 7.1: each sound is placed as a point on a wide arc by its stereo position, and ambience goes to the sides and back. Bass below about 140 Hz passes unchanged. `intensity` sets the width of the arc and the amount of ambience. The set's overall coloration is equalized out. |
+| 4 | Impulse responses of a stereo device, in the order L→L, L→R, R→L, R→R (input→output) | Left and right are convolved as they are, without an upmix. `intensity` has no effect above 0.25. |
+
+`tools/capture_hrtf.py` measures a 7.1 headphone virtualizer running on your own computer and writes a 14-channel file; its header has the steps.
+
+Responses are cut to 0.5 s and leveled to the input loudness. An unknown name or unusable file returns 400 and changes nothing; if the configured default `spatialHrtf` is unusable, the server logs a warning and uses `aura`. Everything but `aura` delays the audio by 43 ms (14 channels) or 11 ms (4 channels). Instruments separate by stereo position and pitch, so those mixed to the same spot stay together; there is no AI stem separation. An impulse response captures only the fixed, linear part of a device, not processing that adapts to the content.
+
+The bundled sets are third-party data under their own terms: KEMAR © 1994 MIT Media Lab (free use with citation), SADIE II © University of York (Apache-2.0), and BBC R&D BRIRs (CC BY-SA 4.0). Sources and citations are in [NOTICE.txt](src/main/resources/mixer-hrtf/NOTICE.txt), which also ships inside the JAR.
+
+This is not Dolby Atmos. Sources and Discord voice are stereo, so there are no Atmos objects to decode; the effect is a virtualization of the stereo mix. It is meant for headphones, and is weaker or colored on speakers and lost on mono output.
 
 ### Enable automix
 
@@ -220,7 +272,7 @@ Normalization uses K-weighting, 400 ms windows with 75% overlap, and absolute an
 
 `POST /mixer/announce` accepts an encoded track or a source identifier. It plays supplied audio, including audio from a TTS source configured on the server. The plugin does not synthesize speech itself.
 
-Sequential announcements share the secondary player with crossfades and wait when it is busy. Parallel announcements use separate players, up to `maxParallelOverlays`. Both modes support `channel: "both"`, `"left"`, or `"right"` and duck the main track. Any other `channel` value plays on both channels. The optional `gain` (default 1.0, clamped to [0, 4]) scales only that announcement, for TTS that is quieter than the music; it leaves the duck unchanged, and summed output above 0.9 full scale is soft-limited. Announcements also play when the main player has no track. The plugin then plays an internal endless silent track (identifier `lavalink-mixer:idle-carrier`, URI `mixer://idle-carrier`, `isStream: true`) so the filter chain runs, and stops it about one second after the last announcement ends. Lavalink forwards that track's `TrackStartEvent` and `TrackEndEvent` (end reason `stopped`) to the client and a plugin cannot suppress them, so a bot must ignore events whose track identifier is `lavalink-mixer:idle-carrier` and must not treat it as a queue item. A track the bot plays replaces the carrier. A bot that plays with `noReplace=true` while the carrier runs is ignored by Lavalink, so stop or leave out `noReplace` when the guild may be announcing. The announcement needs a connected voice channel and an unpaused player. `/mixer/announce/cancel` stops the active sequential announcement. Clear waiting items separately with `DELETE /mixer/announce/queue?guildId=...`.
+Sequential announcements share the secondary player with crossfades and wait when it is busy. Parallel announcements use separate players, up to `maxParallelOverlays`. Both modes support `channel: "both"`, `"left"`, or `"right"` and duck the main track. Any other `channel` value plays on both channels. The optional `duckLevel` sets the music level during that announcement and also applies to a track that starts meanwhile. The optional `gain` (default 1.0, clamped to [0, 4]) scales only that announcement, for TTS that is quieter than the music; it leaves the duck unchanged, and summed output above 0.9 full scale is soft-limited. Announcements also play when the main player has no track. The plugin then plays an internal endless silent track (identifier `lavalink-mixer:idle-carrier`, URI `mixer://idle-carrier`, `isStream: true`) so the filter chain runs, and stops it about one second after the last announcement ends. Lavalink forwards that track's `TrackStartEvent` and `TrackEndEvent` (end reason `stopped`) to the client and a plugin cannot suppress them, so a bot must ignore events whose track identifier is `lavalink-mixer:idle-carrier` and must not treat it as a queue item. A track the bot plays replaces the carrier. A bot that plays with `noReplace=true` while the carrier runs is ignored by Lavalink, so stop or leave out `noReplace` when the guild may be announcing. The announcement needs a connected voice channel and an unpaused player. `/mixer/announce/cancel` stops the active sequential announcement. Clear waiting items separately with `DELETE /mixer/announce/queue?guildId=...`.
 
 ## Queue protocol v2
 
@@ -278,7 +330,8 @@ These endpoints do not require `Idempotency-Key`.
 
 | Method | Path | Request |
 | --- | --- | --- |
-| `PATCH` | `/mixer/{guildId}` | Partial update; every section and field is optional: `{ crossfade?: { enabled?, durationMs?, curve?, mode? }, normalization?: { enabled?, targetLufs? }, silenceSkip?: { enabled?, thresholdDb?, minSoundMs?, headScanMs?, tailScanMs?, tailConfirmMs? }, key?: { enabled?, scanMs? } }`. Duration 500–30000 ms, curve `equalPower`/`linear`/`sCurve`, mode `simple`/`automix`. An empty body or an unknown curve or mode returns 400 and changes nothing. |
+| `PATCH` | `/mixer/{guildId}` | Partial update; every section and field is optional: `{ crossfade?: { enabled?, durationMs?, curve?, mode? }, normalization?: { enabled?, targetLufs? }, silenceSkip?: { enabled?, thresholdDb?, minSoundMs?, headScanMs?, tailScanMs?, tailConfirmMs? }, key?: { enabled?, scanMs? }, spatial?: { enabled?, intensity?, hrtf? } }`. Duration 500–30000 ms, curve `equalPower`/`linear`/`sCurve`, mode `simple`/`automix`. An empty body or an unknown curve, mode, or HRTF returns 400 and changes nothing. |
+| `GET` | `/mixer/hrtfs` | None. Lists the names `spatial.hrtf` accepts: `{ hrtfs: [{ name, source }] }` with source `builtin`, `bundled`, or `folder` |
 | `POST` | `/mixer/announce` | `{ guildId, identifier?, encodedTrack?, duckLevel?, gain?, mode?, channel? }`, HTTP 202 |
 | `POST` | `/mixer/announce/cancel` | `{ guildId }` |
 | `DELETE` | `/mixer/announce/queue?guildId=...` | Query guild ID |
@@ -489,4 +542,4 @@ See the [development guide](docs/development.md) for focused tests and live vali
 
 ## License
 
-Released into the public domain under the [Unlicense](UNLICENSE).
+Released into the public domain under the [Unlicense](UNLICENSE). The bundled HRTF files are third-party data under their own terms; see [NOTICE.txt](src/main/resources/mixer-hrtf/NOTICE.txt).

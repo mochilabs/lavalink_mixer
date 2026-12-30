@@ -29,6 +29,22 @@ class MixerConfig {
     /** Target loudness in LUFS for EBU R128 normalization (default -14.0 LUFS, YouTube/Spotify standard). */
     var targetLufs: Float = -14.0f
 
+    /** Binaural spatial audio for headphones (virtual surround, height, and room). Costs voice-path CPU, no extra decode. */
+    var spatialEnabled: Boolean = false
+    /** Strength of the spatial image, 0..1. */
+    var spatialIntensity: Float = 0.7f
+    /** HRTF guilds start with: `aura` (built-in head model), a bundled set, or a file name from [spatialHrtfDir]. */
+    var spatialHrtf: String = HrtfLibrary.MODEL
+    /** Folder with extra HRTF WAV files, relative to Lavalink's working directory. It may be missing. */
+    var spatialHrtfDir: String = "hrtf"
+
+    private val hrtfLibrary by lazy { HrtfLibrary(java.io.File(spatialHrtfDir)) }
+    private val hrtfDefault by lazy { hrtfLibrary.selectOrModel(spatialHrtf) }
+
+    // Functions, because Spring would try to bind properties. Both values are shared by all guilds.
+    internal fun hrtfs(): HrtfLibrary = hrtfLibrary
+    internal fun defaultHrtf(): HrtfLibrary.Selection = hrtfDefault
+
     // Silence skipping is opt-in: every preloaded track is decoded once more
     // for analysis, which costs CPU/bandwidth.
     var silenceSkipEnabled: Boolean = false

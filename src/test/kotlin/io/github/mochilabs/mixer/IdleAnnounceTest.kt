@@ -116,6 +116,8 @@ class IdleAnnounceTest {
                 )
                 assertTrue(waitUntil(5_000) { rig.player.playingTrack == null }, "the carrier was not cleaned up")
                 assertEquals(1, rig.events.count { it.startsWith("start:${SilenceAudioTrack.IDENTIFIER}") }, "carrier restarted between announcements: ${rig.events}")
+                // The end event is delivered just after playingTrack clears, so give it a moment under load.
+                waitUntil(5_000) { rig.events.any { it.startsWith("end:${SilenceAudioTrack.IDENTIFIER}") } }
                 assertEquals(1, rig.events.count { it.startsWith("end:${SilenceAudioTrack.IDENTIFIER}") })
             } finally {
                 a.delete()
@@ -168,6 +170,72 @@ class IdleAnnounceTest {
                 song.delete()
             }
         }
+    }
+
+    @Test
+    fun `a track that starts under an announcement gets that announcement's duck`() {
+        for ((guild, mode) in listOf(82L to AnnounceMode.SEQUENTIAL, 83L to AnnounceMode.PARALLEL)) {
+            withRig(guildId = guild) { rig ->
+                val announcement = toneFile("mixer-duck-voice", 440.0, 4)
+                val song = toneFile("mixer-duck-song", 220.0, 10)
+                try {
+                    // The voice stays on the left, so the right channel carries only the music.
+                    rig.plugin.announce(guild, announcement.absolutePath, null, 0.6f, mode, AnnounceChannel.LEFT)
+                    assertTrue(waitUntil(5_000) { rig.socket.messagesOfType("announceStart").size == 1 }, "announceStart missing")
+                    rig.player.playTrack(load(rig.manager, song))
+                    assertMusicLevel(rig, 0.6f, "$mode")
+                } finally {
+                    announcement.delete()
+                    song.delete()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `a crossfade under a parallel announcement stays ducked`() = crossfadeUnderAnnouncement(84L, CrossfadeMode.SIMPLE)
+
+    @Test
+    fun `an automix crossfade under a parallel announcement stays ducked`() = crossfadeUnderAnnouncement(85L, CrossfadeMode.AUTOMIX)
+
+    private fun crossfadeUnderAnnouncement(guild: Long, mode: CrossfadeMode) {
+        // Linear, so two tones never add up to more than one track's level.
+        val config = MixerConfig().apply {
+            crossfadeEnabled = true; crossfadeMs = 1500; crossfadeMode = mode; crossfadeCurve = RampCurve.LINEAR
+        }
+        withRig(guildId = guild, config = config, frameBufferMs = 400) { rig ->
+            val announcement = toneFile("mixer-duck-voice", 440.0, 14)
+            val outgoing = toneFile("mixer-duck-out", 220.0, 6)
+            val incoming = toneFile("mixer-duck-in", 220.0, 12)
+            try {
+                val first = load(rig.manager, outgoing)
+                rig.player.playTrack(first)
+                rig.mixer.queueNext(CompletableFuture.completedFuture(load(rig.manager, incoming)))
+                rig.plugin.announce(guild, announcement.absolutePath, null, 0.3f, AnnounceMode.PARALLEL, AnnounceChannel.LEFT)
+                assertTrue(waitUntil(8_000) { rig.mixer.isXfadeActive() }, "the crossfade never started")
+                rig.rightPeak.set(0)
+                assertTrue(waitUntil(8_000) { !rig.mixer.isXfadeActive() && rig.player.playingTrack !== first }, "the crossfade never handed off")
+                val during = rig.rightPeak.get() / 16000f
+                // Overlapping automix modes play both tracks at full level: at most twice the duck.
+                val limit = if (mode == CrossfadeMode.SIMPLE) 0.35f else 0.65f
+                assertTrue(during in 0.1f..limit, "music peaked at $during during the $mode crossfade")
+                assertMusicLevel(rig, 0.3f, "$mode handoff")
+                assertEquals(0, rig.socket.messagesOfType("announceEnd").size, "the announcement ended before the measurement")
+            } finally {
+                announcement.delete()
+                outgoing.delete()
+                incoming.delete()
+            }
+        }
+    }
+
+    /** Peak of the right channel once fades have settled, against the 16000 peak of the test tones. */
+    private fun assertMusicLevel(rig: Rig, level: Float, label: String) {
+        Thread.sleep(1_200)
+        rig.rightPeak.set(0)
+        Thread.sleep(400)
+        val peak = rig.rightPeak.get() / 16000f
+        assertTrue(abs(peak - level) < 0.05f, "$label: music plays at $peak, expected $level")
     }
 
     @Test
@@ -226,11 +294,12 @@ class IdleAnnounceTest {
         val rightPeak: java.util.concurrent.atomic.AtomicInteger,
     )
 
-    private fun withRig(guildId: Long, body: (Rig) -> Unit) {
+    private fun withRig(guildId: Long, config: MixerConfig = MixerConfig(), frameBufferMs: Int? = null, body: (Rig) -> Unit) {
         val manager = DefaultAudioPlayerManager()
+        frameBufferMs?.let { manager.frameBufferDuration = it }
         manager.registerSourceManager(com.sedmelluq.discord.lavaplayer.source.local.LocalAudioSourceManager())
         manager.configuration.outputFormat = StandardAudioDataFormats.DISCORD_PCM_S16_LE
-        val plugin = MixerPlugin(manager, MixerConfig())
+        val plugin = MixerPlugin(manager, config)
         val mixer = plugin.getOrCreate(guildId)
         val socket = RecordingSocket()
         val player = manager.createPlayer()

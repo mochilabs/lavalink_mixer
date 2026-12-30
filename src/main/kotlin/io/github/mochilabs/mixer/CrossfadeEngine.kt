@@ -27,8 +27,6 @@ internal interface CrossfadeHost {
     val playingTrack: AudioTrack?
     /** A sequential overlay holds the deck. */
     val overlayActive: Boolean
-    /** At least one parallel overlay is ducking the music. */
-    val parallelOverlayActiveLocked: Boolean
     /** [GuildMixer.destroy] ran; no new players may be created. */
     val destroyedLocked: Boolean
     /** Decode-side position of the main chain, in samples. */
@@ -177,13 +175,15 @@ internal class CrossfadeEngine(
 
     /** Sets the main and sub gains for the chunk ending at [endOfChunk]; voice thread, lock-free. */
     fun applyFadeGains(endOfChunk: Long, samples: Int) {
+        // A parallel announcement can talk over the crossfade: both tracks stay ducked.
+        val duck = deck.duck.current
         val recipe = activeRecipe
         if (recipe != null) {
             val currentSample = xfadeRecipeSampleAt(endOfChunk)
             val m = recipe.gainAt(TrackTarget.OUTGOING, currentSample, 1.0f)
             val s = recipe.gainAt(TrackTarget.INCOMING, currentSample, 0.0f)
-            deck.mainGain.setNow(m)
-            deck.subGain.setNow(s)
+            deck.mainGain.setNow(m * duck)
+            deck.subGain.setNow(s * duck)
         } else {
             val start = xfadeStartSample
             val end = xfadeFadeEndSample.takeIf { it >= 0 } ?: xfadeEndSample
@@ -198,8 +198,8 @@ internal class CrossfadeEngine(
                 1f - left.toFloat() / total
             }
             val curve = xfadeCurve
-            deck.mainGain.setNow(curve.gain(1f, 0f, t))
-            deck.subGain.setNow(curve.gain(0f, 1f, t))
+            deck.mainGain.setNow(curve.gain(1f, 0f, t) * duck)
+            deck.subGain.setNow(curve.gain(0f, 1f, t) * duck)
         }
     }
 
@@ -742,7 +742,6 @@ internal class CrossfadeEngine(
                 log.warn("handoff seek failed on guild {}, starting from 0", host.guildId, e)
             }
             val sub = synchronized(host.lock) { deck.player }
-            var maskTarget = 1f
             synchronized(host.playerMutationLock) {
                 // Re-check under lock inside playerMutationLock: if an override/invalidate/reset
                 // arrived while seeking or waiting for playerMutationLock, abort before touching
@@ -756,8 +755,6 @@ internal class CrossfadeEngine(
                         if (deck.track === handoff.source) deck.track = null
                         // The wet tail follows the incoming track onto the main player.
                         host.effectBus.setOwner(handoff.clone)
-                        // A parallel announcement still talking over the music keeps its duck.
-                        maskTarget = if (host.parallelOverlayActiveLocked) settings.duckLevel.coerceIn(0f, 1f) else 1f
                         host.setMaskingLocked(handoff.clone)
                         protocol.lastCountedTrack = handoff.clone
                         protocol.advanceSeq.incrementAndGet()
@@ -784,6 +781,8 @@ internal class CrossfadeEngine(
                 deck.factory?.resetSpeed()
                 deck.siphon.clear()
                 deck.subGain.setNow(0f)
+                // A parallel announcement still talking over the music keeps its duck.
+                val maskTarget = deck.duck.target
                 deck.mainGain.setNow(0f)
                 deck.mainGain.rampTo(maskTarget, GuildMixer.msToSamples(settings.maskMs).coerceAtLeast(1))
                 // Handoff carries the sub track's normalization gain over to the
@@ -976,7 +975,7 @@ internal class CrossfadeEngine(
             subNorm.setNow(1f)
             deck.gen++
             deck.siphon.clear()
-            deck.mainGain.rampTo(1f, GuildMixer.msToSamples(settings.duckFadeMs))
+            deck.mainGain.rampTo(deck.duck.target, GuildMixer.msToSamples(settings.duckFadeMs))
             deck.subGain.setNow(0f)
             Triple(deck.player, armed, name)
         }

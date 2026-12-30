@@ -96,6 +96,11 @@ internal class OverlayController(
     @Volatile internal var beforeAnnounceStartForTest: ((AudioPlayer) -> Unit)? = null
 
     val hasParallelLocked: Boolean get() = parallelOverlays.isNotEmpty()
+
+    /** The announcement that started last sets the level. */
+    private fun duckMusicLocked(level: Float) =
+        deck.duckTo(level.coerceIn(0f, 1f), GuildMixer.msToSamples(settings.duckFadeMs))
+
     val queueHasWorkLocked: Boolean get() = announcementQueue.hasWork
 
     /** Parallel slots whose decoders the scheduler must keep draining. */
@@ -257,7 +262,7 @@ internal class OverlayController(
             // Overlays are announcements: they use their original level, not
             // the outgoing crossfade track's normalization gain.
             host.resetSubNormLocked()
-            deck.mainGain.rampTo(duck.coerceIn(0f, 1f), GuildMixer.msToSamples(settings.duckFadeMs))
+            duckMusicLocked(duck)
             deck.subGain.setNow(0f)
             deck.subGain.rampTo(level, GuildMixer.msToSamples(150))
             s to ++deck.gen
@@ -333,7 +338,7 @@ internal class OverlayController(
             publishParallelOverlaysLocked()
             // First parallel overlay (or a parallel overlay while music is
             // not otherwise ducked) ducks the music.
-            deck.mainGain.rampTo(duck.coerceIn(0f, 1f), GuildMixer.msToSamples(settings.duckFadeMs))
+            duckMusicLocked(duck)
             s
         }
         try {
@@ -398,7 +403,7 @@ internal class OverlayController(
             // Release the music duck only if no parallel overlays are still
             // holding it; otherwise the last parallel overlay will release it.
             if (parallelOverlays.isEmpty()) {
-                deck.mainGain.rampTo(1f, GuildMixer.msToSamples(settings.duckFadeMs))
+                duckMusicLocked(1f)
             }
             deck.subGain.setNow(0f)
             deck.player to sendEnd
@@ -435,7 +440,7 @@ internal class OverlayController(
         synchronized(host.lock) {
             // Release the duck once no overlay (sequential or parallel) holds it.
             if (!overlayActive && parallelOverlays.isEmpty()) {
-                deck.mainGain.rampTo(1f, GuildMixer.msToSamples(settings.duckFadeMs))
+                duckMusicLocked(1f)
             }
         }
         try {

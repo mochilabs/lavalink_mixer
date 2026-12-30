@@ -6,7 +6,8 @@ import com.sedmelluq.discord.lavaplayer.track.AudioTrack
 /**
  * Per-chunk gains. [main] and [sub] are the products the simple mix path uses;
  * the automix chain needs the fader (fade/duck) and normalization parts apart
- * because the dry cut and the effect send sit between them.
+ * because the dry cut and the effect send sit between them. The faders include the announcement duck;
+ * [duckFrom] to [duck] is its move over this chunk, for effect tails, which bypass the faders.
  */
 data class Gains(
     val main: Float,
@@ -15,6 +16,8 @@ data class Gains(
     val mainNorm: Float = 1f,
     val subFader: Float = sub,
     val subNorm: Float = 1f,
+    val duckFrom: Float = 1f,
+    val duck: Float = 1f,
 )
 
 /**

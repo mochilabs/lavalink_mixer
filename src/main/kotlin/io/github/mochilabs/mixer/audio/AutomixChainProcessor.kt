@@ -65,8 +65,8 @@ internal class AutomixChainProcessor {
         parallel: Array<FloatArray>?, bus: TransitionEffectBus, currentTrack: AudioTrack?,
     ) {
         if (!primed) {
-            prevMainFader = recipe.gainAt(TrackTarget.OUTGOING, sampleFrom, gains.mainFader)
-            prevSubFader = recipe.gainAt(TrackTarget.INCOMING, sampleFrom, gains.subFader)
+            prevMainFader = recipe.gainAt(TrackTarget.OUTGOING, sampleFrom, 1f) * gains.duckFrom
+            prevSubFader = recipe.gainAt(TrackTarget.INCOMING, sampleFrom, 0f) * gains.duckFrom
             prevMainNorm = gains.mainNorm
             prevSubNorm = gains.subNorm
             primed = true
@@ -84,6 +84,7 @@ internal class AutomixChainProcessor {
                 recipe, s0, s1, main, sub, off + done, done, n, parallel,
                 lerp(mf0, mf1, t0), lerp(mf0, mf1, t1), lerp(sf0, sf1, t0), lerp(sf0, sf1, t1),
                 lerp(mn0, mn1, t0), lerp(mn0, mn1, t1), lerp(sn0, sn1, t0), lerp(sn0, sn1, t1),
+                lerp(gains.duckFrom, gains.duck, t0), lerp(gains.duckFrom, gains.duck, t1),
                 bus, currentTrack,
             )
             done += n
@@ -94,7 +95,7 @@ internal class AutomixChainProcessor {
     private fun segment(
         recipe: TransitionRecipe, s0: Long, s1: Long,
         main: Array<FloatArray>, sub: Array<FloatArray>, mOff: Int, sOff: Int, n: Int, parallel: Array<FloatArray>?,
-        mf0: Float, mf1: Float, sf0: Float, sf1: Float, mn0: Float, mn1: Float, sn0: Float, sn1: Float,
+        mf0: Float, mf1: Float, sf0: Float, sf1: Float, mn0: Float, mn1: Float, sn0: Float, sn1: Float, d0: Float, d1: Float,
         bus: TransitionEffectBus, currentTrack: AudioTrack?,
     ) {
         sweep(recipe, TrackTarget.OUTGOING, sweepMain, main, mOff, n, s0, s1)
@@ -125,7 +126,7 @@ internal class AutomixChainProcessor {
             val w = wet[c]
             val p = parallel?.get(c)
             for (i in 0 until n) {
-                var sum = m[i] * mainFactor[i] + s[i] * subFactor[i] + w[i]
+                var sum = m[i] * mainFactor[i] + s[i] * subFactor[i] + w[i] * lerp(d0, d1, (i + 1).toFloat() / n)
                 if (p != null) sum += p[sOff + i]
                 out[mOff + i] = softLimitSample(sum)
             }

@@ -103,7 +103,10 @@ tasks {
         // otherwise an incremental build reuses stale @version@ output (the
         // descriptor keeps the previous version while the JAR name changes).
         inputs.property("version", project.version.toString())
-        filter(ReplaceTokens::class, mapOf("tokens" to mapOf("version" to project.version.toString())))
+        // Only the descriptor: filtering reads files as text and would corrupt the bundled HRTF WAVs.
+        filesMatching("**/*.properties") {
+            filter(ReplaceTokens::class, mapOf("tokens" to mapOf("version" to project.version.toString())))
+        }
     }
 
     // GitHub Packages publish. CI (publish.yml) authenticates with

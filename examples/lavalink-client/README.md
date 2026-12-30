@@ -31,6 +31,10 @@ mixer:
   tailConfirmMs: 1000
   normalizationEnabled: false
   targetLufs: -14.0
+  spatialEnabled: false
+  spatialIntensity: 0.7
+  spatialHrtf: aura
+  spatialHrtfDir: hrtf
   bpmScanMs: 30000
   keyDetectionEnabled: false
   keyScanMs: 30000
@@ -83,7 +87,12 @@ PATCH /mixer/123456789012345678
 
 PATCH /mixer/123456789012345678
 {"key":{"enabled":true,"scanMs":30000}}
+
+PATCH /mixer/123456789012345678
+{"spatial":{"enabled":true,"intensity":0.7,"hrtf":"natural"}}
 ```
+
+Get the HRTF names for a user-facing menu from `GET /mixer/hrtfs`.
 
 Every section and field is optional, and a rejected value changes nothing.
 

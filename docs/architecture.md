@@ -79,6 +79,7 @@ concurrent `getOrCreate` calls.
 | `OverlayController` | Owns the announcement queue, the sequential overlay on the deck, and parallel overlay slots. |
 | `FeederElection` | Elects the `MixerFilter` instance that feeds the mixer and watches the filter heartbeat. |
 | `TransitionEffectBus` | Owns the automix reverb, echo, noise riser, and tape stop state and their ringing tail. It belongs to the guild mixer, not to a filter, so the tail survives the new filter chain Lavaplayer builds at a handoff. |
+| `SpatialProcessor` | Owns the binaural spatial stage (`SpatialRenderer` or `HrirStage`) and its room tail, for the same reason. |
 | `ProtocolController` | Owns protocol state, armed-track metadata, JIT requests, and the ordered action executor. |
 | `EpochGate` | Tracks the current epoch, reset grace window, and recent request fingerprints. |
 | `AnalysisCoordinator` | Schedules each guild's analysis scans one at a time, defers warmups and retries, and writes results to `AnalysisCaches`. |
@@ -182,6 +183,31 @@ drains secondary output so decoding continues.
 gains, adds parallel overlays, and forwards the result. The mixing path uses
 a soft limiter above an absolute amplitude of 0.9. Main-only attenuation has
 a separate path. Idle audio passes through unchanged.
+
+With `spatial.enabled`, the finished music mix then goes through
+`SpatialProcessor`: the direct signal stays in place, and virtual surround,
+height, and early-reflection sources (each with an interaural delay and
+head-shadow filter per ear) plus a short diffuse tail are added on top. Only
+content above 180 Hz feeds them. The stage adds no latency, so the playback
+positions are unaffected. `MixerFilter` holds announcements back during the
+mix and adds them after this stage, so they stay dry and keep their channel.
+Level changes ramp over 150 ms; when off, the stage is skipped and output is
+bit-identical to a build without it.
+
+When the guild selects a measured HRTF, `HrirStage` replaces that renderer.
+`HrtfLibrary` lists the bundled sets and the server's folder, matches requested
+names against that list (never as paths), and shares each loaded `HrirSet`
+between guilds. REST loads a set before taking the guild lock. A running stage
+fades out before the new one fades in.
+`SurroundUpmixer` splits the stereo mix into 7 speaker feeds per frequency bin
+(bass below about 140 Hz bypasses them; the upmix is skipped for a 4-channel
+stereo device response), and `PartitionedConvolver`
+convolves them with overlap-save in 512-sample blocks. Here the direct signal
+goes through the responses too, and the output lags by one block, or four with
+the upmixer. `ToneMatch` equalizes the average coloration out of 7.1 sets when they load; a preset can add its own tone curve
+(`HrtfLibrary.VOICINGS`). The lag is constant and outside the playback-position math, so
+handoffs are unaffected; the stage is fed silently before it fades in, so the
+lag opens no gap.
 
 The filter is enabled per guild with `pluginFilters.mixer.guildId`. The ID is
 a JSON string. The extension receives no player identity, so the ID binds
@@ -592,6 +618,12 @@ Each announcement carries an optional `gain` (default 1.0, clamped to [0, 4] by
 `GuildMixer.sanitizeAnnounceGain`). It is the target of the overlay's own fade-in
 ramp (`subGain` for sequential, `OverlaySlot.ramp` for parallel) and is independent
 of the music duck on `mainGain`. Normalization stays unity for overlays.
+
+The music duck is per announcement: `SubDeck.duck` holds the level of the
+announcement that started last. A track that starts, or a crossfade that hands
+off, while an announcement plays ramps to that level, not to the configured
+default. During a crossfade, both tracks' fade gains and the effect tail are
+multiplied by it, so a parallel announcement keeps the music ducked throughout.
 `MixerFilter.softLimit` still bounds the summed output.
 
 ### Announcements on an idle main player

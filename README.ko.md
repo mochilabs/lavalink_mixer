@@ -3,7 +3,7 @@
 [English](README.md) | [한국어](README.ko.md)
 
 [![Release](https://img.shields.io/github/v/release/mochilabs/lavalink_mixer?color=blue&label=release)](https://github.com/mochilabs/lavalink_mixer/releases/latest)
-[![License](https://img.shields.io/badge/license-Unlicense-green)](UNLICENSE)
+[![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Lavalink](https://img.shields.io/badge/Lavalink-v4-orange)](https://github.com/lavalink-devs/Lavalink)
 [![Java](https://img.shields.io/badge/Java-17%2B-blue)](https://adoptium.net)
 
@@ -516,4 +516,4 @@ CI와 같은 JDK 17을 사용합니다. 현재 코드는 Kotlin 2.1.20과 Gradle
 
 ## 라이선스
 
-[Unlicense](UNLICENSE)에 따라 퍼블릭 도메인으로 배포합니다. 동봉된 HRTF 파일은 별도 조건을 따르는 제3자 데이터입니다. [NOTICE.txt](src/main/resources/mixer-hrtf/NOTICE.txt)를 참고하세요.
+Copyright 2026 mochilabs. [Apache License 2.0](LICENSE)에 따라 배포합니다. 재배포할 때는 [NOTICE](NOTICE) 파일을 함께 포함하세요. v1.3.1까지는 Unlicense로 배포했으며, 해당 버전은 계속 그 조건으로 쓸 수 있습니다. 동봉된 HRTF 데이터는 제3자의 것입니다. [NOTICE.txt](src/main/resources/mixer-hrtf/NOTICE.txt)를 참고하세요.

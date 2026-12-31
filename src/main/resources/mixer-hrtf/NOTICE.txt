@@ -1,6 +1,6 @@
 Third-party impulse responses bundled with lavalink_mixer
 =========================================================
-This file is NOT covered by the project's Unlicense. Keep this notice with it.
+This file is third-party data, not part of the project's own copyright. Keep this notice with it.
 
 sides.wav
   Source:  SADIE II Database, University of York, subject D1 (Neumann KU100); HRIR

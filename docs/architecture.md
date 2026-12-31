@@ -79,7 +79,7 @@ concurrent `getOrCreate` calls.
 | `OverlayController` | Owns the announcement queue, the sequential overlay on the deck, and parallel overlay slots. |
 | `FeederElection` | Elects the `MixerFilter` instance that feeds the mixer and watches the filter heartbeat. |
 | `TransitionEffectBus` | Owns the automix reverb, echo, noise riser, and tape stop state and their ringing tail. It belongs to the guild mixer, not to a filter, so the tail survives the new filter chain Lavaplayer builds at a handoff. |
-| `SpatialProcessor` | Owns the binaural spatial stage (`SpatialRenderer` or `HrirStage`) and its room tail, for the same reason. |
+| `SpatialProcessor` | Owns the binaural spatial stage (`SpatialRenderer`, `FocusStage`, or `HrirStage`) and its room tail, for the same reason. |
 | `ProtocolController` | Owns protocol state, armed-track metadata, JIT requests, and the ordered action executor. |
 | `EpochGate` | Tracks the current epoch, reset grace window, and recent request fingerprints. |
 | `AnalysisCoordinator` | Schedules each guild's analysis scans one at a time, defers warmups and retries, and writes results to `AnalysisCaches`. |
@@ -194,20 +194,32 @@ mix and adds them after this stage, so they stay dry and keep their channel.
 Level changes ramp over 150 ms; when off, the stage is skipped and output is
 bit-identical to a build without it.
 
-When the guild selects a measured HRTF, `HrirStage` replaces that renderer.
-`HrtfLibrary` lists the bundled sets and the server's folder, matches requested
-names against that list (never as paths), and shares each loaded `HrirSet`
-between guilds. REST loads a set before taking the guild lock. A running stage
-fades out before the new one fades in.
-`SurroundUpmixer` splits the stereo mix into 7 speaker feeds per frequency bin
-(bass below about 140 Hz bypasses them; the upmix is skipped for a 4-channel
-stereo device response), and `PartitionedConvolver`
-convolves them with overlap-save in 512-sample blocks. Here the direct signal
-goes through the responses too, and the output lags by one block, or four with
-the upmixer. `ToneMatch` equalizes the average coloration out of 7.1 sets when they load; a preset can add its own tone curve
-(`HrtfLibrary.VOICINGS`). The lag is constant and outside the playback-position math, so
-handoffs are unaffected; the stage is fed silently before it fades in, so the
-lag opens no gap.
+`HrtfLibrary` lists the built-in presets and the WAVs in the server's folder,
+matches requested names against that list (never as paths), and shares each
+loaded `HrirSet` between guilds. REST loads a set before taking the guild lock.
+A running stage fades out before the new one fades in.
+
+The presets `focus`, `vocal`, and `wide` (`FocusPreset`) run `FocusStage`. One
+1024-point transform per 512 samples carries every step: three-band compression
+and the tone curve (skipped with `spatial.tone` off), then a 2x2 matrix per
+frequency band that keeps the center, pushes panned sounds outwards, and moves
+ambience to the sides. The ambience goes through the measured path from ±110°
+to both ears (`sides.wav`), and a little of `SpatialRenderer`'s room joins it. The
+stage follows the input's loudness slowly and ends in `LookAheadLimiter`, which
+lowers the level of loud masters rather than limiting them all the time.
+
+A WAV from the folder runs `HrirStage` instead.
+`SurroundUpmixer` splits the stereo mix into 5 speaker feeds per frequency bin
+that add up to the input again (bass below about 140 Hz bypasses them; the
+upmix is skipped for a 4-channel stereo device response), and
+`PartitionedConvolver` convolves them with overlap-save in 512-sample blocks.
+Here the direct signal goes through the responses too. `ToneMatch` equalizes
+the average coloration out of surround sets when they load.
+
+Both stages delay the audio: `FocusStage` by 1280 samples, `HrirStage` by one
+block, or two with the upmixer. The lag is constant and outside the
+playback-position math, so handoffs are unaffected; the stage is fed silently
+before it fades in, so the lag opens no gap.
 
 The filter is enabled per guild with `pluginFilters.mixer.guildId`. The ID is
 a JSON string. The extension receives no player identity, so the ID binds

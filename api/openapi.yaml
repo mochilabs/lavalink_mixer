@@ -285,7 +285,8 @@ components:
         normalizationEnabled: { type: boolean }
         spatialEnabled: { type: boolean, description: Binaural spatial audio for headphones. }
         spatialIntensity: { type: number, format: float, minimum: 0, maximum: 1 }
-        spatialHrtf: { type: string, description: Selected HRTF from GET /mixer/hrtfs. aura is the built-in head model. }
+        spatialHrtf: { type: string, description: Selected preset or HRTF from GET /mixer/hrtfs. }
+        spatialTone: { type: boolean, description: "False when focus, vocal, and wide keep the music's own tone and loudness." }
         silenceEnabled: { type: boolean }
         silenceThresholdDb: { type: number, format: float }
         tailConfirmMs: { type: integer, format: int64 }
@@ -426,6 +427,7 @@ components:
         enabled: { type: [boolean, 'null'], description: Default false. }
         intensity: { type: [number, 'null'], format: float, description: "Effect strength, default 0.7. Clamped to [0, 1]." }
         hrtf: { type: [string, 'null'], description: "Name from `GET /mixer/hrtfs`. Omitted keeps the current one; an unknown name or unusable file returns 400." }
+        tone: { type: [boolean, 'null'], description: "Default true. Lets `focus`, `vocal`, and `wide` compress, shape the tone, and get louder; false keeps only the spatial effect. No effect on `aura` or files." }
     CurrentTransitionAxes:
       type: object
       required: [volume, eq, filter, effect]
@@ -878,8 +880,8 @@ paths:
                       type: object
                       required: [name, source]
                       properties:
-                        name: { type: string, examples: [natural] }
-                        source: { type: string, enum: [builtin, bundled, folder] }
+                        name: { type: string, examples: [focus] }
+                        source: { type: string, enum: [builtin, folder] }
   /mixer/state:
     get:
       operationId: getState

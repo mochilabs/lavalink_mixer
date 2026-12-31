@@ -132,7 +132,7 @@ PATCH /mixer/123456789012345678
 Authorization: <Lavalink password>
 Content-Type: application/json
 
-{"spatial":{"enabled":true,"intensity":0.7,"hrtf":"natural"}}
+{"spatial":{"enabled":true,"intensity":0.7,"hrtf":"focus"}}
 ```
 
 사용자에게 보여 줄 HRTF 이름 목록은 `GET /mixer/hrtfs`에서 가져옵니다.

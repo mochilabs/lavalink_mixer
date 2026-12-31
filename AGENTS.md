@@ -31,7 +31,7 @@ package, `io.github.mochilabs.mixer`. Preserve that convention when adding files
 - `MixerSettings.kt`: runtime-adjustable guild settings shared by the components.
 - `MixerEvents.kt`: Lavalink player lifecycle and WebSocket event dispatch.
 - `protocol/`: REST requests, epoch checks, idempotency, and ordered control actions.
-- `audio/`: PCM mixing, queues, gain ramps, tempo stretching, the secondary deck, feeder election, and binaural spatial audio (`SpatialProcessor.kt`, `Hrir*.kt`, `HrtfLibrary.kt`).
+- `audio/`: PCM mixing, queues, gain ramps, tempo stretching, the secondary deck, feeder election, and binaural spatial audio (`SpatialProcessor.kt`, `FocusStage.kt`, `Hrir*.kt`, `HrtfLibrary.kt`).
 - `analysis/`: analysis scheduling, isolated decoding, caches, silence, loudness, and beat grids.
 - `MixerConfig.kt`: startup defaults bound under `mixer:` in Lavalink configuration.
 - `src/test/kotlin/io/github/mochilabs/mixer/`: unit and local audio integration tests.

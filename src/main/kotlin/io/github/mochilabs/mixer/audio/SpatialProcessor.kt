@@ -6,8 +6,8 @@ import kotlin.math.sqrt
 
 /**
  * Per-guild spatial audio stage: turns the stereo music mix into a binaural "speakers around and above
- * you" image for headphones. It renders through [HrirStage] when the guild selected
- * a measured HRTF, else through the built-in [SpatialRenderer]. This is a virtualizer, not a
+ * you" image for headphones. It renders through [FocusStage] or, for a measured HRTF, [HrirStage] when the
+ * guild selected one, else through the built-in [SpatialRenderer]. This is a virtualizer, not a
  * Dolby Atmos decoder: sources reach the plugin as stereo PCM and leave it as stereo Opus.
  *
  * It lives in the [GuildMixer], like [TransitionEffectBus], so its room tail carries across the new filter
@@ -16,7 +16,7 @@ import kotlin.math.sqrt
  * Threading: [configure] belongs to the control side and only publishes volatile fields; [process] and the
  * renderer state belong to the audio thread of the elected feeder.
  */
-class SpatialProcessor(enabled: Boolean, intensity: Float, private var hrir: HrirSet? = null) {
+class SpatialProcessor(enabled: Boolean, intensity: Float, private var engine: SpatialEngine? = null, private var tone: Boolean = true) {
     /** The stage to use. Created on first use, off the audio thread, so guilds that never enable it pay no memory. */
     @Volatile private var wanted: SpatialStage? = null
     @Volatile private var target = 0f
@@ -38,14 +38,26 @@ class SpatialProcessor(enabled: Boolean, intensity: Float, private var hrir: Hri
     /** True while [process] would change audio, including the fade-out after disabling. */
     val isActive: Boolean get() = target > 0f || level > 0f
 
-    /** Switches the impulse responses (null: head model). A running stage fades out before the new one fades in. */
-    fun useHrir(next: HrirSet?) {
-        if (next === hrir) return
-        hrir = next
+    /**
+     * Switches the renderer (null: head model) and whether it may shape the tone. A running stage fades out
+     * before the new one fades in.
+     */
+    fun use(next: SpatialEngine?, shapeTone: Boolean) {
+        // Only the focus presets have a tone stage; the others would restart for nothing.
+        if (next === engine && (shapeTone == tone || next !is FocusPreset)) {
+            tone = shapeTone
+            return
+        }
+        engine = next
+        tone = shapeTone
         if (wanted != null) wanted = newStage()
     }
 
-    private fun newStage(): SpatialStage = hrir?.let { HrirStage(it) } ?: SpatialRenderer()
+    private fun newStage(): SpatialStage = when (val e = engine) {
+        null -> SpatialRenderer()
+        is FocusPreset -> FocusStage(e, tone)
+        is HrirSet -> HrirStage(e)
+    }
 
     fun configure(enabled: Boolean, intensity: Float) {
         val next = if (enabled) intensity.coerceIn(0f, 1f) else 0f
@@ -92,6 +104,9 @@ class SpatialProcessor(enabled: Boolean, intensity: Float, private var hrir: Hri
         private const val STALE_NANOS = 10_000_000_000L
     }
 }
+
+/** Something a guild can select to render with; shared by all guilds. */
+sealed interface SpatialEngine
 
 /** One way to render the spatial image. Audio thread only, except construction. */
 internal interface SpatialStage {
@@ -153,7 +168,8 @@ internal class SpatialRenderer : SpatialStage {
     private val top = Array(2) { FloatArray(MAX_BLOCK) }
     private val color = FloatArray(MAX_BLOCK)
     private val surround = Array(2) { FloatArray(MAX_BLOCK) }
-    private val wet = Array(2) { FloatArray(MAX_BLOCK) }
+    /** What [renderWet] added up last. */
+    val wet = Array(2) { FloatArray(MAX_BLOCK) }
 
     override fun reset() {
         for (f in feeds) f.fill(0f)
@@ -164,8 +180,23 @@ internal class SpatialRenderer : SpatialStage {
     }
 
     override fun process(left: FloatArray, right: FloatArray, off: Int, n: Int, from: Float, to: Float) {
-        writeFeeds(left, right, off, n)
+        renderWet(left, right, off, n)
+        val wetL = wet[0]
+        val wetR = wet[1]
+        val trimFrom = trim(from)
+        val trimTo = trim(to)
+        for (i in 0 until n) {
+            val t = (i + 1).toFloat() / n
+            val w = from + (to - from) * t
+            val g = trimFrom + (trimTo - trimFrom) * t
+            left[off + i] = (left[off + i] + wetL[i] * w) * g
+            right[off + i] = (right[off + i] + wetR[i] * w) * g
+        }
+    }
 
+    /** Renders only the virtual sources and the tail for the next [n] samples into [wet]. */
+    fun renderWet(left: FloatArray, right: FloatArray, off: Int, n: Int) {
+        writeFeeds(left, right, off, n)
         val wetL = wet[0]
         val wetR = wet[1]
         wetL.fill(0f, 0, n)
@@ -176,16 +207,6 @@ internal class SpatialRenderer : SpatialStage {
         }
         reverb.processAdd(room[0], room[1], REVERB_SEND, REVERB_SEND, n, wetL, wetR)
         pos = (pos + n) and RING_MASK
-
-        val trimFrom = trim(from)
-        val trimTo = trim(to)
-        for (i in 0 until n) {
-            val t = (i + 1).toFloat() / n
-            val w = from + (to - from) * t
-            val g = trimFrom + (trimTo - trimFrom) * t
-            left[off + i] = (left[off + i] + wetL[i] * w) * g
-            right[off + i] = (right[off + i] + wetR[i] * w) * g
-        }
     }
 
     private fun writeFeeds(left: FloatArray, right: FloatArray, off: Int, n: Int) {

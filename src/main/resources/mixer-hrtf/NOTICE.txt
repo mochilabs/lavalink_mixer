@@ -1,36 +1,15 @@
 Third-party impulse responses bundled with lavalink_mixer
 =========================================================
-These files are NOT covered by the project's Unlicense. Keep this notice with them.
+This file is NOT covered by the project's Unlicense. Keep this notice with it.
 
-compact.wav
-  Source:  MIT Media Lab, KEMAR HRTF measurements, diffuse-field equalized set
-           https://sound.media.mit.edu/resources/KEMAR.html
-  Terms:   "This data is Copyright 1994 by the MIT Media Laboratory. It is provided free with no
-           restrictions on use, provided the authors are cited when the data is used in any research
-           or commercial application."
-  Cite:    Bill Gardner and Keith Martin, "HRTF Measurements of a KEMAR Dummy-Head Microphone",
-           MIT Media Lab Perceptual Computing, 1994.
-
-direct.wav, room.wav, natural.wav, vivid.wav
-  Source:  SADIE II Database, University of York, subject D1 (Neumann KU100); HRIR and BRIR
+sides.wav
+  Source:  SADIE II Database, University of York, subject D1 (Neumann KU100); HRIR
            https://www.york.ac.uk/sadie-project/database.html
            https://zenodo.org/records/10886409
   Terms:   Copyright University of York. Apache License, Version 2.0 (LICENSE-SADIE-II.txt).
   Cite:    Armstrong, C.; Thresh, L.; Murphy, D.; Kearney, G. "A Perceptual Evaluation of Individual
            and Non-Individual HRTFs: A Case Study of the SADIE II Database." Applied Sciences 2018,
            8(11), 2029. https://doi.org/10.3390/app8112029
-
-lounge.wav
-  Source:  BBC R&D, bbcrd-brirs: Neumann KU100 in the BBC R&D listening room
-           https://github.com/bbc/bbcrd-brirs
-  Terms:   Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0)
-           https://creativecommons.org/licenses/by-sa/4.0/
-           This adapted file is offered under the same licence, without warranty.
-  Cite:    C. Pike and M. Romanov, "An Impulse Response Dataset for Dynamic Data-Based Auralisation of
-           Advanced Sound Systems," 142nd AES Convention, 2017.
-  Change:  shortened to 0.25 s with a fade-out, in addition to the changes below.
-
-Changes made to all files: seven horizontal directions were selected, combined into one 14-channel
-WAV in the HeSuVi channel order, and scaled to a common peak (tools/build_bundled_hrtf.py).
-natural.wav and vivid.wav are blends made for this project: amplitude panning, 12-15% of the SADIE II D1 HRIR, and the
-reflections of the D1 BRIR at a reduced level.
+  Changes: the direction 110 degrees to the side was selected, converted to minimum phase with its time difference
+           between the ears kept, equalized to an even tone, shortened, and mirrored for the other side
+           (tools/build_bundled_hrtf.py).

@@ -89,7 +89,7 @@ PATCH /mixer/123456789012345678
 {"key":{"enabled":true,"scanMs":30000}}
 
 PATCH /mixer/123456789012345678
-{"spatial":{"enabled":true,"intensity":0.7,"hrtf":"natural"}}
+{"spatial":{"enabled":true,"intensity":0.7,"hrtf":"focus"}}
 ```
 
 Get the HRTF names for a user-facing menu from `GET /mixer/hrtfs`.

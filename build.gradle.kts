@@ -94,6 +94,10 @@ tasks {
         }
     }
 
+    named<Jar>("jar") {
+        metaInf { from("LICENSE", "NOTICE") }
+    }
+
     named<Test>("test") {
         useJUnitPlatform()
     }
@@ -123,8 +127,8 @@ tasks {
                     url.set("https://github.com/mochilabs/lavalink_mixer")
                     licenses {
                         license {
-                            name.set("Unlicense")
-                            url.set("https://unlicense.org")
+                            name.set("Apache-2.0")
+                            url.set("https://www.apache.org/licenses/LICENSE-2.0.txt")
                         }
                     }
                 }

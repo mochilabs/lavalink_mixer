@@ -1,0 +1,6 @@
+lavalink_mixer
+Copyright 2026 mochilabs
+
+This product includes data derived from the SADIE II Database,
+Copyright University of York, licensed under the Apache License, Version 2.0.
+See src/main/resources/mixer-hrtf/NOTICE.txt (mixer-hrtf/NOTICE.txt in the JAR).

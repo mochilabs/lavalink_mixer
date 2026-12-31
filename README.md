@@ -3,7 +3,7 @@
 [English](README.md) | [한국어](README.ko.md)
 
 [![Release](https://img.shields.io/github/v/release/mochilabs/lavalink_mixer?color=blue&label=release)](https://github.com/mochilabs/lavalink_mixer/releases/latest)
-[![License](https://img.shields.io/badge/license-Unlicense-green)](UNLICENSE)
+[![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Lavalink](https://img.shields.io/badge/Lavalink-v4-orange)](https://github.com/lavalink-devs/Lavalink)
 [![Java](https://img.shields.io/badge/Java-17%2B-blue)](https://adoptium.net)
 
@@ -547,4 +547,4 @@ See the [development guide](docs/development.md) for focused tests and live vali
 
 ## License
 
-Released into the public domain under the [Unlicense](UNLICENSE). The bundled HRTF files are third-party data under their own terms; see [NOTICE.txt](src/main/resources/mixer-hrtf/NOTICE.txt).
+Copyright 2026 mochilabs. Licensed under the [Apache License, Version 2.0](LICENSE); keep the [NOTICE](NOTICE) file when you redistribute it. Versions up to v1.3.1 were released under the Unlicense and stay available under it. The bundled HRTF data comes from a third party; see [NOTICE.txt](src/main/resources/mixer-hrtf/NOTICE.txt).

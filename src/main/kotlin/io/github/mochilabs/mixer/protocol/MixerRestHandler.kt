@@ -117,11 +117,11 @@ data class SilenceSkipPatch(
 @Serializable
 data class KeyPatch(val enabled: Boolean? = null, val scanMs: Long? = null)
 
-/** Binaural spatial audio; [intensity] is clamped to 0..1, [hrtf] is a name from `GET /mixer/hrtfs`. */
+/** Binaural spatial audio; [intensity] is clamped to 0..1, [hrtf] is a name from `GET /mixer/hrtfs`, [tone] is for the presets that shape it. */
 @Serializable
-data class SpatialPatch(val enabled: Boolean? = null, val intensity: Float? = null, val hrtf: String? = null)
+data class SpatialPatch(val enabled: Boolean? = null, val intensity: Float? = null, val hrtf: String? = null, val tone: Boolean? = null)
 
-/** One selectable HRTF; [source] is `builtin`, `bundled`, or `folder`. */
+/** One selectable HRTF; [source] is `builtin` or `folder`. */
 @Serializable
 data class HrtfEntry(val name: String, val source: String)
 
@@ -214,6 +214,8 @@ data class MixerState(
     val spatialIntensity: Float,
     /** Selected HRTF; `aura` is the built-in head model. */
     val spatialHrtf: String,
+    /** False when `focus`, `vocal`, and `wide` keep the music's own tone and loudness. */
+    val spatialTone: Boolean,
     val silenceEnabled: Boolean,
     val silenceThresholdDb: Float,
     val tailConfirmMs: Long,
@@ -389,7 +391,7 @@ class MixerRestHandler(private val plugin: MixerPlugin) {
         return ResponseEntity.accepted().body(mapOf("accepted" to plugin.getOrCreate(guildId).requestPreanalysis(track)))
     }
 
-    /** Names for `spatial.hrtf`: the built-in model, the bundled sets, and the server's HRTF folder as it is now. */
+    /** Names for `spatial.hrtf`: the built-in presets and the server's HRTF folder as it is now. */
     @GetMapping("/mixer/hrtfs")
     fun hrtfs(): ResponseEntity<HrtfListResponse> =
         ResponseEntity.ok(HrtfListResponse(plugin.hrtfs.list().map { HrtfEntry(it.name, it.source.wireName) }))
@@ -424,6 +426,7 @@ class MixerRestHandler(private val plugin: MixerPlugin) {
                 spatialEnabled = mixer.spatialEnabled,
                 spatialIntensity = mixer.spatialIntensity,
                 spatialHrtf = mixer.spatialHrtf,
+                spatialTone = mixer.spatialTone,
                 silenceEnabled = mixer.silenceSkipEnabled,
                 silenceThresholdDb = mixer.silenceThresholdDb,
                 tailConfirmMs = mixer.tailConfirmMs,
@@ -514,7 +517,7 @@ class MixerRestHandler(private val plugin: MixerPlugin) {
             (si != null && si.enabled == null && si.thresholdDb == null && si.minSoundMs == null &&
                 si.headScanMs == null && si.tailScanMs == null && si.tailConfirmMs == null) ||
             (k != null && k.enabled == null && k.scanMs == null) ||
-            (sp != null && sp.enabled == null && sp.intensity == null && sp.hrtf == null)
+            (sp != null && sp.enabled == null && sp.intensity == null && sp.hrtf == null && sp.tone == null)
         ) {
             throw ResponseStatusException(HttpStatus.BAD_REQUEST, "A section was sent with no fields to update")
         }
@@ -551,7 +554,7 @@ class MixerRestHandler(private val plugin: MixerPlugin) {
             )
         }
         if (k != null) mixer.updateKey(k.enabled, k.scanMs)
-        if (sp != null) mixer.updateSpatial(sp.enabled, sp.intensity, hrtf)
+        if (sp != null) mixer.updateSpatial(sp.enabled, sp.intensity, hrtf, sp.tone)
         return stateById(guildId, id)
     }
 

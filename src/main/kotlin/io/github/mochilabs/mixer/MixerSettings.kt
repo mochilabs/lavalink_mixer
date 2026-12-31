@@ -20,6 +20,7 @@ internal class MixerSettings(config: MixerConfig) {
     @Volatile var targetLufs: Float = config.targetLufs
     @Volatile var spatialEnabled: Boolean = config.spatialEnabled
     @Volatile var spatialIntensity: Float = config.spatialIntensity.coerceIn(0f, 1f)
+    @Volatile var spatialTone: Boolean = config.spatialTone
     @Volatile var silenceSkipEnabled: Boolean = config.silenceSkipEnabled
     @Volatile var silenceThresholdDb: Float = config.silenceThresholdDb
     @Volatile var silenceMinSoundMs: Long = config.silenceMinSoundMs

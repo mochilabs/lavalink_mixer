@@ -9,15 +9,16 @@ import kotlin.math.sin
 
 /**
  * Head-related (or any stereo) impulse responses loaded from a WAV (see [HrtfLibrary]): how each speaker reaches each ear.
- * Immutable once loaded, so every guild shares one instance. Two layouts are accepted:
+ * Immutable once loaded, so every guild shares one instance. Three layouts are accepted:
  *
- * - 14 channels: the HeSuVi 7.1 layout ([HESUVI_MAP]);
+ * - 10 channels: 5.0 speakers, FL, FR, FC, SL, SR, each as left ear then right ear;
+ * - 14 channels: the HeSuVi 7.1 layout ([HESUVI_MAP]), of which the back pair is not used;
  * - 4 channels: a measured stereo device, in the order L→L, L→R, R→L, R→R (input → output).
  *
  * PCM 16/24/32-bit and 32-bit float files of any common rate work; other rates are resampled to 48 kHz.
  */
-class HrirSet internal constructor(internal val responses: Array<FloatArray>, knownGain: Float? = null) {
-    /** 7 for the surround layout, 2 for a measured stereo device. */
+class HrirSet internal constructor(internal val responses: Array<FloatArray>, knownGain: Float? = null) : SpatialEngine {
+    /** 5 for the surround layouts, 2 for a measured stereo device. */
     internal val speakers = responses.size / 2
     internal val partitions = (responses.maxOf { it.size } + PartitionedConvolver.BLOCK - 1) / PartitionedConvolver.BLOCK
 
@@ -54,23 +55,23 @@ class HrirSet internal constructor(internal val responses: Array<FloatArray>, kn
         /** Longer room tails are faded out here; the cost of the convolution grows with the length. */
         private const val MAX_SAMPLES = FS / 2
 
-        /** HeSuVi channel of (left ear, right ear) for FL, FR, FC, SL, SR, BL, BR. The right side is stored right ear first. */
-        internal val HESUVI_MAP = intArrayOf(0, 1, 8, 7, 6, 13, 2, 3, 10, 9, 4, 5, 12, 11)
+        /** HeSuVi channel of (left ear, right ear) for FL, FR, FC, SL, SR. The right side is stored right ear first. */
+        internal val HESUVI_MAP = intArrayOf(0, 1, 8, 7, 6, 13, 2, 3, 10, 9)
 
-        /** [voicing] is an intended tone (dB at a frequency in Hz) for surround sets; null keeps the music's own. */
-        internal fun load(wav: ByteArray, voicing: ((Double) -> Double)? = null): HrirSet {
+        /** The responses of a 48 kHz WAV exactly as stored. */
+        internal fun raw(wav: ByteArray): HrirSet = HrirSet(readWav(wav).second, 1f)
+
+        internal fun load(wav: ByteArray): HrirSet {
             val (rate, channels) = readWav(wav)
             val ordered = when (channels.size) {
-                14 -> Array(14) { channels[HESUVI_MAP[it]] }
-                4 -> channels
-                else -> throw IllegalArgumentException("${channels.size} channels; expected 14 (HeSuVi) or 4 (L>L, L>R, R>L, R>R)")
+                14 -> Array(HESUVI_MAP.size) { channels[HESUVI_MAP[it]] }
+                10, 4 -> channels
+                else -> throw IllegalArgumentException("${channels.size} channels; expected 10 (5.0), 14 (HeSuVi) or 4 (L>L, L>R, R>L, R>R)")
             }
             val set = HrirSet(trim(Array(ordered.size) { resample(ordered[it], rate) }))
             // A measured device keeps its tone on purpose; a surround set should only add space.
             if (set.speakers != SurroundUpmixer.SPEAKERS) return set
-            val neutral = HrirSet(ToneMatch.apply(set, null))
-            // Keep the neutral level, or the lift at one end of the spectrum would turn down the rest.
-            return if (voicing == null) neutral else HrirSet(ToneMatch.apply(set, voicing), neutral.gain)
+            return HrirSet(ToneMatch.apply(set))
         }
 
         /** Drops the lead-in shared by all channels (keeping their relative delays) and bounds the length. */

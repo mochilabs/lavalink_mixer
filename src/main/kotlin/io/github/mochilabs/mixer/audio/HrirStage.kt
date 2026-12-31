@@ -1,21 +1,19 @@
 package io.github.mochilabs.mixer
 
 import kotlin.math.PI
-import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
- * Spatial stage that renders through measured impulse responses. A 7.1 set gets the music through
+ * Spatial stage that renders through measured impulse responses. A surround set gets the music through
  * [SurroundUpmixer]; a measured stereo device gets left and right as they are.
  *
  * Unlike [SpatialRenderer] it replaces the direct signal, and it lags the input by one block (10.7 ms),
- * or four (43 ms) with the upmixer. The lag stays constant through handoffs, so transitions keep their timing.
+ * or two (21 ms) with the upmixer. The lag stays constant through handoffs, so transitions keep their timing.
  */
 internal class HrirStage(private val set: HrirSet) : SpatialStage {
     private val convolver = PartitionedConvolver(set)
@@ -115,16 +113,15 @@ internal class HrirStage(private val set: HrirSet) : SpatialStage {
 }
 
 /**
- * Stereo to 7.1 (without LFE) upmix that pulls instruments apart. In every frequency bin it looks at the last
- * ~50 ms of both channels and splits them in two:
+ * Stereo to 5.0 upmix. In every frequency bin it looks at the last ~50 ms of both channels and splits them:
  *
- * - the dominant source, which sits at one pan position. It becomes a single point between two speakers, on an
- *   arc from the center out to the sides, much wider than the ±30° of the original pair;
- * - the rest (reverb, wide pads), which goes to the sides and back. Attacks stay in front, so drums keep punch.
+ * - the dominant source keeps its place in the stereo image, carried by the front three speakers;
+ * - the rest (reverb, wide pads) moves to the surrounds. Attacks stay in front, so drums keep punch.
  *
- * It separates by position and pitch, not by instrument: sources mixed to the same spot stay together.
+ * Nothing is added or lost: FL + SL + FC/√2 is the left input above the crossover, and the same on the right.
+ * A set can therefore blend in the untouched original through its responses.
  *
- * Sound below about 140 Hz skips the speakers ([bass]): seven of them would add up at the ears and boom,
+ * Sound below about 140 Hz skips the speakers ([bass]): several of them would add up at the ears and boom,
  * and it carries no direction anyway. Output lags by [LATENCY_BLOCKS] blocks.
  */
 internal class SurroundUpmixer {
@@ -139,7 +136,6 @@ internal class SurroundUpmixer {
     private val specRe = Array(8) { FloatArray(BINS) }
     private val specIm = Array(8) { FloatArray(BINS) }
     private val overlap = Array(8) { FloatArray(SIZE) }
-    private val back = arrayOf(DecorrelatingDelay(503, 149), DecorrelatingDelay(631, 211))
     private val feeds = Array(SPEAKERS) { FloatArray(HOP) }
 
     /** Left and right low end of the last [process] call, in time with the returned feeds. */
@@ -148,10 +144,9 @@ internal class SurroundUpmixer {
     fun reset() {
         for (g in arrayOf(history, overlap)) for (f in g) f.fill(0f)
         for (f in arrayOf(powerL, powerR, cross)) f.fill(0f)
-        for (d in back) d.reset()
     }
 
-    /** Takes one [HOP] of stereo and returns one per speaker: FL, FR, FC, SL, SR, BL, BR. Valid until the next call. */
+    /** Takes one [HOP] of stereo and returns one per speaker: FL, FR, FC, SL, SR. Valid until the next call. */
     fun process(stereo: Array<FloatArray>, intensity: Float): Array<FloatArray> {
         for (c in 0..1) {
             history[c].copyInto(history[c], 0, HOP, SIZE)
@@ -159,7 +154,7 @@ internal class SurroundUpmixer {
             for (i in 0 until SIZE) scratch[c][i] = history[c][i] * window[i]
         }
         fft.forward(scratch[0], scratch[1])
-        steer(intensity)
+        split(intensity)
         for (pair in 0 until 8 step 2) {
             specRe[pair].copyInto(fft.aRe); specIm[pair].copyInto(fft.aIm)
             specRe[pair + 1].copyInto(fft.bRe); specIm[pair + 1].copyInto(fft.bIm)
@@ -168,16 +163,15 @@ internal class SurroundUpmixer {
                 val sum = overlap[pair + c]
                 sum.copyInto(sum, 0, HOP, SIZE)
                 sum.fill(0f, SIZE - HOP, SIZE)
-                for (i in 0 until SIZE) sum[i] += scratch[c][i] * window[i] * OVERLAP_SCALE
-                if (pair + c < 5) sum.copyInto(feeds[pair + c], 0, 0, HOP) else if (pair == 6) sum.copyInto(bass[c], 0, 0, HOP)
+                // The squared sine windows of two half-overlapped blocks add up to 1.
+                for (i in 0 until SIZE) sum[i] += scratch[c][i] * window[i]
+                if (pair + c < SPEAKERS) sum.copyInto(feeds[pair + c], 0, 0, HOP) else if (pair == 6) sum.copyInto(bass[c], 0, 0, HOP)
             }
         }
-        for (c in 0..1) for (i in 0 until HOP) feeds[5 + c][i] = back[c].next(feeds[3 + c][i]) * BACK_LEVEL
         return feeds
     }
 
-    private fun steer(intensity: Float) {
-        val spread = 0.4f + 0.85f * intensity
+    private fun split(intensity: Float) {
         for (k in 0 until BINS) {
             val low = ((CROSSOVER_END - k) / CROSSOVER_WIDTH).coerceIn(0f, 1f)
             specRe[6][k] = fft.aRe[k] * low; specIm[6][k] = fft.aIm[k] * low
@@ -205,69 +199,38 @@ internal class SurroundUpmixer {
             val share = min(1f, clarity * 1.15f)
             val srcRe = (lr * ul + rr * ur) * share
             val srcIm = (li * ul + ri * ur) * share
-
-            val pan = (angle * (4f / PI.toFloat()) - 1f).coerceIn(-1f, 1f) // -1 left, 1 right
-            val place = min(1f, abs(pan).pow(0.75f) * spread) // 0 center, FRONT_AT front speaker, 1 side speaker
-            val inner = place < FRONT_AT
-            val t = (if (inner) place / FRONT_AT else (place - FRONT_AT) / (1f - FRONT_AT)) * (PI.toFloat() / 2f)
-            val near = cos(t)
-            val far = sin(t)
-            val center = if (inner) near else 0f
-            val front = if (inner) far else near
-            val side = if (inner) 0f else far
+            // What both channels of the source have in common goes to the center.
+            val shared = max(0f, min(ul, ur))
 
             val restLr = lr - srcRe * ul; val restLi = li - srcIm * ul
             val restRr = rr - srcRe * ur; val restRi = ri - srcIm * ur
             val ambience = min(0.95f, AMBIENCE * intensity) * (1f - 0.7f * attack)
-            val direct = sqrt(1f - ambience * ambience)
-            val onLeft = if (pan < 0f) 1f else 0f
-            val onRight = 1f - onLeft
-            specRe[0][k] = restLr * direct + srcRe * front * onLeft
-            specIm[0][k] = restLi * direct + srcIm * front * onLeft
-            specRe[1][k] = restRr * direct + srcRe * front * onRight
-            specIm[1][k] = restRi * direct + srcIm * front * onRight
-            specRe[2][k] = srcRe * center
-            specIm[2][k] = srcIm * center
-            specRe[3][k] = restLr * ambience + srcRe * side * onLeft
-            specIm[3][k] = restLi * ambience + srcIm * side * onLeft
-            specRe[4][k] = restRr * ambience + srcRe * side * onRight
-            specIm[4][k] = restRi * ambience + srcIm * side * onRight
+            val stay = 1f - ambience
+            specRe[0][k] = srcRe * (ul - shared) + restLr * stay
+            specIm[0][k] = srcIm * (ul - shared) + restLi * stay
+            specRe[1][k] = srcRe * (ur - shared) + restRr * stay
+            specIm[1][k] = srcIm * (ur - shared) + restRi * stay
+            specRe[2][k] = srcRe * shared * SQRT2
+            specIm[2][k] = srcIm * shared * SQRT2
+            specRe[3][k] = restLr * ambience
+            specIm[3][k] = restLi * ambience
+            specRe[4][k] = restRr * ambience
+            specIm[4][k] = restRi * ambience
         }
     }
 
     companion object {
-        const val SPEAKERS = 7
+        const val SPEAKERS = 5
         private const val HOP = PartitionedConvolver.BLOCK
-        private const val SIZE = HOP * 4
+        private const val SIZE = HOP * 2
         private const val BINS = SIZE / 2 + 1
 
         /** Blocks between a sound going in and coming out. */
         const val LATENCY_BLOCKS = SIZE / HOP - 1
-        private const val OVERLAP_SCALE = 2f * HOP / SIZE
+        private const val SQRT2 = 1.4142135f
         private const val SMOOTH = 0.2f
         private const val AMBIENCE = 1.2f
-        private const val BACK_LEVEL = 0.6f
-        private const val FRONT_AT = 0.4f
-        private const val CROSSOVER_END = 8f // 188 Hz
-        private const val CROSSOVER_WIDTH = 4f // 94 Hz
-    }
-}
-
-/** A delay followed by a Schroeder all-pass, so the back speakers do not fuse with the sides. */
-private class DecorrelatingDelay(delay: Int, allPass: Int) {
-    private val line = FloatArray(delay)
-    private var at = 0
-    private val scramble = AllPass(allPass)
-
-    fun reset() {
-        line.fill(0f)
-        scramble.reset()
-    }
-
-    fun next(x: Float): Float {
-        val out = line[at]
-        line[at] = x
-        at = if (at + 1 == line.size) 0 else at + 1
-        return scramble.next(out)
+        private const val CROSSOVER_END = 4f // 188 Hz
+        private const val CROSSOVER_WIDTH = 2f // 94 Hz
     }
 }

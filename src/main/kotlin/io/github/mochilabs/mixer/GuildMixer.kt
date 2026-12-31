@@ -44,7 +44,7 @@ class GuildMixer(
     /** Transition send effects; they outlive any one filter chain, so the mixer owns them. */
     val effectBus = TransitionEffectBus()
     /** Spatial audio stage; its room tail also outlives any one filter chain. */
-    val spatial = SpatialProcessor(settings.spatialEnabled, settings.spatialIntensity, config.defaultHrtf().set)
+    val spatial = SpatialProcessor(settings.spatialEnabled, settings.spatialIntensity, config.defaultHrtf().engine, settings.spatialTone)
     /** Name of the selected HRTF, `aura` for the built-in head model. */
     @Volatile var spatialHrtf: String = config.defaultHrtf().name
         private set
@@ -100,17 +100,21 @@ class GuildMixer(
 
     val spatialEnabled: Boolean by settings::spatialEnabled
     val spatialIntensity: Float by settings::spatialIntensity
+    val spatialTone: Boolean by settings::spatialTone
+    private var spatialEngine = config.defaultHrtf().engine
 
     /** [hrtf] comes loaded from [HrtfLibrary.select], so nothing here reads files under the lock. */
     fun updateSpatial(
-        enabledOrNull: Boolean?, intensity: Float? = null, hrtf: HrtfLibrary.Selection? = null,
+        enabledOrNull: Boolean?, intensity: Float? = null, hrtf: HrtfLibrary.Selection? = null, tone: Boolean? = null,
     ) = synchronized(lock) {
         enabledOrNull?.let { settings.spatialEnabled = it }
         intensity?.let { settings.spatialIntensity = it.coerceIn(0f, 1f) }
+        tone?.let { settings.spatialTone = it }
         if (hrtf != null) {
             spatialHrtf = hrtf.name
-            spatial.useHrir(hrtf.set)
+            spatialEngine = hrtf.engine
         }
+        spatial.use(spatialEngine, spatialTone)
         spatial.configure(spatialEnabled, spatialIntensity)
     }
 

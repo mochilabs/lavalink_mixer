@@ -33,7 +33,9 @@ class MixerConfig {
     var spatialEnabled: Boolean = false
     /** Strength of the spatial image, 0..1. */
     var spatialIntensity: Float = 0.7f
-    /** HRTF guilds start with: `aura` (built-in head model), a bundled set, or a file name from [spatialHrtfDir]. */
+    /** Lets `focus`, `vocal`, and `wide` shape tone and loudness; off leaves only their spatial effect. */
+    var spatialTone: Boolean = true
+    /** Preset guilds start with: `aura`, `focus`, `vocal`, `wide`, or a file name from [spatialHrtfDir]. */
     var spatialHrtf: String = HrtfLibrary.MODEL
     /** Folder with extra HRTF WAV files, relative to Lavalink's working directory. It may be missing. */
     var spatialHrtfDir: String = "hrtf"

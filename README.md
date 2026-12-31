@@ -17,7 +17,7 @@ A Kotlin plugin for [Lavalink v4](https://github.com/lavalink-devs/Lavalink) tha
 - Transition memory that avoids repeating the same strategy back to back in a guild.
 - Leading and trailing silence trimming, plus realtime tail-silence detection.
 - EBU R128 loudness measurement and attenuation toward a configurable target, defaulting to -14 LUFS.
-- Opt-in spatial audio for headphones: seven presets plus your own HRTF files, with instruments spread by their stereo position.
+- Opt-in spatial audio for headphones: four presets plus your own HRTF files.
 - Sequential or parallel announcement audio with music ducking and stereo-channel selection.
 - Protocol v2 queue coordination with epochs and idempotency keys.
 
@@ -104,7 +104,8 @@ mixer:
   # Spatial audio (binaural, for headphones)
   spatialEnabled: false
   spatialIntensity: 0.7         # 0.0 to 1.0
-  spatialHrtf: aura             # default preset: aura, natural, vivid, lounge, room, direct, compact, or a file name
+  spatialHrtf: aura             # default preset: aura, focus, vocal, wide, or a file name
+  spatialTone: true             # let focus, vocal, and wide shape tone and loudness
   spatialHrtfDir: hrtf          # folder with your own HRTF WAV files
 
   # Silence trimming
@@ -153,33 +154,37 @@ An HRTF describes how sound from each direction reaches the two ears. List the a
 GET /mixer/hrtfs
 
 PATCH /mixer/123456789012345678
-{"spatial":{"enabled":true,"hrtf":"natural"}}
+{"spatial":{"enabled":true,"hrtf":"focus"}}
 ```
 
-| Preset | Sound | Made from |
+| Preset | Sound | Delay |
 | --- | --- | --- |
-| `aura` | Height and room effects around the untouched original. Lowest CPU, no delay (default) | Built-in head model |
-| `natural` | Closest to the original tone, with instruments spread apart. A safe choice for music | Wide panning, 15% KU100 HRTF, quiet room |
-| `vivid` | Wider and airier than `natural`, clear center, brighter top | Wide panning, 12% KU100 HRTF, more room, tone curve |
-| `lounge` | Speakers in a calm listening room | BBC R&D listening room, KU100 |
-| `room` | Speakers in a livelier room, clearly outside the head | SADIE II room response, KU100 |
-| `direct` | Dry and precise, no room | SADIE II anechoic, KU100 |
-| `compact` | Dry, with a different dummy head; try it if `direct` does not suit your ears | MIT KEMAR, anechoic |
+| `aura` | Height and room effects around the untouched original. Lowest CPU (default) | None |
+| `focus` | Spreads instruments apart around a steady center, with a lively tone. Start here for music | 27 ms |
+| `vocal` | Like `focus`, with the center brought forward and less bass | 27 ms |
+| `wide` | Like `focus`, as wide as it gets | 27 ms |
 
-To add your own, put WAV files in the folder `hrtf` in Lavalink's working directory (`spatialHrtfDir`). The name is the file name without `.wav`. New files appear without a restart, and a file wins over a bundled set of the same name. Two layouts work, in PCM 16/24/32-bit or 32-bit float at 8 to 384 kHz:
+`focus`, `vocal`, and `wide` track where the dominant sound sits between left and right in 24 frequency bands. Sounds near the center stay put, panned ones move further out, and ambience goes to the sides. They also compress the music, shape its tone, and make it up to 3.5 dB louder; peaks are limited, and masters that are already loud are turned down instead. `{"spatial":{"tone":false}}` turns that part off and keeps only the spatial effect, for example when you use Lavalink's equalizer. `tone` has no effect on `aura` or your own files.
+
+Instruments separate by stereo position and pitch. Those mixed to the same spot, usually vocals, kick, and bass, stay together; there is no AI stem separation.
+
+To add your own, put WAV files in the folder `hrtf` in Lavalink's working directory (`spatialHrtfDir`). The name is the file name without `.wav`. New files appear without a restart, and a file named like a preset is ignored. Three layouts work, in PCM 16/24/32-bit or 32-bit float at 8 to 384 kHz:
 
 | Channels | Content | Rendering |
 | --- | --- | --- |
-| 14 | HeSuVi 7.1 HRIR layout | The music is upmixed to 7.1: each sound is placed as a point on a wide arc by its stereo position, and ambience goes to the sides and back. Bass below about 140 Hz passes unchanged. `intensity` sets the width of the arc and the amount of ambience. The set's overall coloration is equalized out. |
+| 14 | HeSuVi 7.1 HRIR layout | The music is upmixed to 5.0: sounds keep their stereo position across the front three speakers, and ambience goes to the sides. The back pair is not used. Bass below about 140 Hz passes unchanged. `intensity` sets the amount of ambience. The set's overall coloration is equalized out. |
+| 10 | FL, FR, FC, SL, SR, each as left ear then right ear | As above |
 | 4 | Impulse responses of a stereo device, in the order L→L, L→R, R→L, R→R (input→output) | Left and right are convolved as they are, without an upmix. `intensity` has no effect above 0.25. |
 
 `tools/capture_hrtf.py` measures a 7.1 headphone virtualizer running on your own computer and writes a 14-channel file; its header has the steps.
 
-Responses are cut to 0.5 s and leveled to the input loudness. An unknown name or unusable file returns 400 and changes nothing; if the configured default `spatialHrtf` is unusable, the server logs a warning and uses `aura`. Everything but `aura` delays the audio by 43 ms (14 channels) or 11 ms (4 channels). Instruments separate by stereo position and pitch, so those mixed to the same spot stay together; there is no AI stem separation. An impulse response captures only the fixed, linear part of a device, not processing that adapts to the content.
+Responses are cut to 0.5 s and leveled to the input loudness. An unknown name or unusable file returns 400 and changes nothing; if the configured default `spatialHrtf` is unusable, the server logs a warning and uses `aura`. Your own files delay the audio by 21 ms (10 or 14 channels) or 11 ms (4 channels). An impulse response captures only the fixed, linear part of a device, not processing that adapts to the content.
 
-The bundled sets are third-party data under their own terms: KEMAR © 1994 MIT Media Lab (free use with citation), SADIE II © University of York (Apache-2.0), and BBC R&D BRIRs (CC BY-SA 4.0). Sources and citations are in [NOTICE.txt](src/main/resources/mixer-hrtf/NOTICE.txt), which also ships inside the JAR.
+The path from the sides to the ears in `focus`, `vocal`, and `wide` is derived from SADIE II, © University of York, under its own terms (Apache-2.0). Source and citation are in [NOTICE.txt](src/main/resources/mixer-hrtf/NOTICE.txt), which also ships inside the JAR.
 
 This is not Dolby Atmos. Sources and Discord voice are stereo, so there are no Atmos objects to decode; the effect is a virtualization of the stereo mix. It is meant for headphones, and is weaker or colored on speakers and lost on mono output.
+
+Turn off other headphone virtualization (Windows Sonic, Dolby Atmos for Headphones, a headset's virtual 7.1) while listening, or the effect is applied twice. Lavalink's own filters run after this plugin, so `rotation` and strong equalizer settings blur the image.
 
 ### Enable automix
 

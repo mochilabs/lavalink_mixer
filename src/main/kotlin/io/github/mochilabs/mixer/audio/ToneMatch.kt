@@ -26,10 +26,8 @@ internal object ToneMatch {
     /** Smoothing width: half an octave to each side at most. */
     private const val SPREAD = 1.25
 
-    fun apply(set: HrirSet, voicing: ((Double) -> Double)?): Array<FloatArray> {
-        val gain = correction(set)
-        if (voicing != null) for (k in gain.indices) gain[k] *= 10.0.pow(voicing(k * 48_000.0 / SIZE) / 20)
-        val filter = minimumPhase(gain)
+    fun apply(set: HrirSet): Array<FloatArray> {
+        val filter = minimumPhase(correction(set))
         return Array(set.responses.size) { convolve(set.responses[it], filter) }
     }
 

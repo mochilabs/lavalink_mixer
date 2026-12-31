@@ -90,12 +90,12 @@ class HrirSpatialTest {
         // Channel c carries an impulse of height (c + 1) / 100.
         val wav = wav(Array(14) { c -> FloatArray(64).also { it[10] = (c + 1) / 100f } })
         val set = HrirSet.load(wav)
-        assertEquals(7, set.speakers)
-        // Tone matching scales all responses alike; the largest one belongs to channel 13.
+        assertEquals(5, set.speakers)
+        // Tone matching scales all responses alike; the largest one used belongs to channel 13.
         val peaks = set.responses.map { r -> r.maxOf { abs(it) } }
         val order = peaks.map { Math.round(it / peaks.max() * 14) - 1 }
-        // FL, FR, FC, SL, SR, BL, BR as (left ear, right ear), after PipeWire's HeSuVi filter-chain config.
-        assertEquals(listOf(0, 1, 8, 7, 6, 13, 2, 3, 10, 9, 4, 5, 12, 11), order)
+        // FL, FR, FC, SL, SR as (left ear, right ear), after PipeWire's HeSuVi filter-chain config. The back pair is unused.
+        assertEquals(listOf(0, 1, 8, 7, 6, 13, 2, 3, 10, 9), order)
     }
 
     @Test
@@ -119,9 +119,9 @@ class HrirSpatialTest {
     }
 
     @Test
-    fun `library lists bundled and folder sets and rejects everything else`() {
+    fun `library lists built-in presets and folder sets and rejects everything else`() {
         val files = mapOf(
-            "mine.wav" to plain(), "compact.wav" to plain(), "stereo.wav" to wav(Array(2) { FloatArray(64) { 0.1f } }),
+            "mine.wav" to plain(), "vocal.wav" to plain(), "Focus.wav" to plain(), "stereo.wav" to wav(Array(2) { FloatArray(64) { 0.1f } }),
             "silent.wav" to wav(Array(4) { FloatArray(64) }), "junk.wav" to ByteArray(100) { 7 },
             "aura.wav" to plain(), "notes.txt" to ByteArray(1),
         )
@@ -129,14 +129,14 @@ class HrirSpatialTest {
             val lib = HrtfLibrary(dir)
             assertEquals(
                 mapOf(
-                    "aura" to "builtin", "natural" to "bundled", "vivid" to "bundled", "direct" to "bundled", "room" to "bundled", "lounge" to "bundled", "compact" to "folder",
+                    "aura" to "builtin", "focus" to "builtin", "vocal" to "builtin", "wide" to "builtin",
                     "mine" to "folder", "stereo" to "folder", "silent" to "folder", "junk" to "folder",
                 ),
                 lib.list().associate { it.name to it.source.wireName },
             )
-            val mine = assertNotNull(lib.select("mine").set)
-            assertTrue(mine === lib.select("MINE").set, "guilds share one loaded set")
-            assertEquals(null, lib.select("aura").set)
+            val mine = assertNotNull(lib.select("mine").engine)
+            assertTrue(mine === lib.select("MINE").engine, "guilds share one loaded set")
+            assertEquals(null, lib.select("aura").engine)
             for (bad in listOf("stereo", "silent", "junk", "nope", "../mine", "${dir.path}/mine", "")) {
                 val e = assertFailsWith<IllegalArgumentException>(bad) { lib.select(bad) }
                 assertFalse(e.message!!.contains(dir.path) && !bad.contains(dir.path), "leaks the server path: ${e.message}")
@@ -145,26 +145,12 @@ class HrirSpatialTest {
 
             // Added and replaced files are picked up without a restart.
             File(dir, "late.wav").writeBytes(plain())
-            assertNotNull(lib.select("late").set)
+            assertNotNull(lib.select("late").engine)
             File(dir, "mine.wav").writeBytes(wav(Array(4) { FloatArray(128).also { it[8] = 0.5f } }))
-            assertTrue(mine !== lib.select("mine").set)
+            assertTrue(mine !== lib.select("mine").engine)
         }
-        assertEquals(1 + HrtfLibrary.BUNDLED.size, HrtfLibrary(File("/does/not/exist")).list().size)
-    }
-
-    @Test
-    fun `bundled sets load and place left speakers at the left ear`() {
-        val lib = HrtfLibrary(File("/does/not/exist"))
-        for (name in HrtfLibrary.BUNDLED) {
-            val set = assertNotNull(lib.select(name).set, name)
-            assertEquals(7, set.speakers)
-            fun ear(speaker: Int, ear: Int) = power(set.responses[speaker * 2 + ear])
-            for (left in listOf(0, 3, 5)) { // FL, SL, BL; the right one follows each
-                assertTrue(ear(left, 0) > ear(left, 1), "$name speaker $left")
-                assertTrue(ear(left + 1, 1) > ear(left + 1, 0), "$name speaker ${left + 1}")
-            }
-            assertEquals(0.0, 10 * log10(ear(2, 0) / ear(2, 1)), 2.0, "$name center")
-        }
+        assertEquals(HrtfLibrary.BUILTIN, HrtfLibrary(File("/does/not/exist")).list().map { it.name })
+        assertEquals(FocusPreset.WIDE, HrtfLibrary(File("/does/not/exist")).select("Wide").engine)
     }
 
     @Test
@@ -177,64 +163,23 @@ class HrirSpatialTest {
         try {
             val handler = MixerRestHandler(plugin)
             fun patch(s: SpatialPatch) = handler.patch("1", MixerPatchRequest(spatial = s)).body!!
-            assertEquals(listOf("aura", "natural", "vivid", "lounge", "room", "direct", "compact", "junk", "mine"), handler.hrtfs().body!!.hrtfs.map { it.name })
+            assertEquals(listOf("aura", "focus", "vocal", "wide", "junk", "mine"), handler.hrtfs().body!!.hrtfs.map { it.name })
             assertEquals("mine", handler.state(1L).body!!.spatialHrtf)
-            val set = patch(SpatialPatch(enabled = true, hrtf = "direct"))
-            assertEquals("direct", set.spatialHrtf)
-            assertEquals("direct", patch(SpatialPatch(intensity = 0.5f)).spatialHrtf, "omitting hrtf keeps it")
+            val set = patch(SpatialPatch(enabled = true, hrtf = "focus"))
+            assertEquals("focus", set.spatialHrtf)
+            assertEquals("focus", patch(SpatialPatch(intensity = 0.5f)).spatialHrtf, "omitting hrtf keeps it")
             for (bad in listOf("nope", "junk", "../mine")) {
                 val e = assertFailsWith<ResponseStatusException> { patch(SpatialPatch(enabled = false, hrtf = bad)) }
                 assertEquals(400, e.statusCode.value())
             }
             assertTrue(handler.state(1L).body!!.spatialEnabled, "a rejected request changes nothing")
+            assertTrue(handler.state(1L).body!!.spatialTone, "on by default")
+            assertFalse(patch(SpatialPatch(tone = false)).spatialTone)
+            assertFalse(patch(SpatialPatch(hrtf = "wide")).spatialTone, "the choice outlives a preset change")
             assertEquals("mine", handler.state(2L).body!!.spatialHrtf, "guilds choose independently")
         } finally {
             plugin.destroy()
             manager.shutdown()
-        }
-    }
-
-    @Test
-    fun `bundled sets keep the tone of the music`() {
-        val n = 1 shl 17
-        // A mix of centered and wide content, white so every octave has signal.
-        val common = noise(1, n)
-        val inL = noise(2, n, 0.045f).also { for (i in it.indices) it[i] += common[i] }
-        val inR = noise(3, n, 0.045f).also { for (i in it.indices) it[i] += common[i] }
-        fun octaves(l: FloatArray, r: FloatArray): List<Double> {
-            val fft = PairFft(4096)
-            val sums = DoubleArray(6) // 250 Hz to 8 kHz
-            for (at in n / 4..n - 4096 step 4096) {
-                fft.forward(l.copyOfRange(at, at + 4096), r.copyOfRange(at, at + 4096))
-                for (o in 0 until 6) for (k in (15 shl o) until (30 shl o)) {
-                    sums[o] += (fft.aRe[k] * fft.aRe[k] + fft.aIm[k] * fft.aIm[k] + fft.bRe[k] * fft.bRe[k] + fft.bIm[k] * fft.bIm[k]).toDouble()
-                }
-            }
-            return sums.map { 10 * log10(it) }
-        }
-        val before = octaves(inL, inR)
-        for (name in HrtfLibrary.BUNDLED) {
-            val l = inL.copyOf()
-            val r = inR.copyOf()
-            val p = SpatialProcessor(true, 0.7f, HrtfLibrary(File("/does/not/exist")).select(name).set)
-            for (at in 0 until n step 1024) p.process(arrayOf(l, r), at, 1024, null)
-            val change = octaves(l, r).zip(before) { a, b -> a - b }
-            // vivid is voiced on purpose: less low mid, more top.
-            if (name == "vivid") assertTrue(change[5] > 1 && change[0] < 0, "$change")
-            assertTrue(change.all { abs(it) < if (name == "vivid") 3.0 else 1.5 }, "$name colors the octaves from 250 Hz by $change")
-        }
-    }
-
-    @Test
-    fun `bass keeps its level and place with every bundled set`() {
-        val n = 48_000
-        for (name in HrtfLibrary.BUNDLED) {
-            val p = SpatialProcessor(true, 1f, HrtfLibrary(File("/does/not/exist")).select(name).set)
-            val l = FloatArray(n) { 0.4f * sin(2 * PI * 60 * it / 48_000).toFloat() }
-            val r = l.copyOf()
-            for (at in 0 until n step 960) p.process(arrayOf(l, r), at, 960, null)
-            assertEquals(0.0, 10 * log10(power(l, n / 2) / 0.08), 0.5, name)
-            for (i in n / 2 until n) assertEquals(l[i], r[i], 0.03f, name)
         }
     }
 
@@ -248,7 +193,7 @@ class HrirSpatialTest {
         val l = FloatArray(n) { 0.4f * sin(2 * PI * 200 * it / 48_000).toFloat() }
         val r = FloatArray(n)
         for (k in 0 until 60) {
-            if (k == 25) p.useHrir(b)
+            if (k == 25) p.use(b, true)
             p.process(arrayOf(l, r), k * chunk, chunk, null)
         }
         fun chunkPower(x: FloatArray, k: Int) = power(x.copyOfRange(k * chunk, (k + 1) * chunk))
@@ -278,42 +223,36 @@ class HrirSpatialTest {
         val wide = levels(a, noise(2, 100_000))
         assertTrue(wide.drop(3).sum() > 0.4, "wide surround share ${wide.drop(3).sum()}")
         val panned = levels(a, FloatArray(a.size))
-        assertTrue(panned[0] + panned[3] + panned[5] > 0.98 && panned[3] > 0.3, "hard left spreads out to the left side: $panned")
+        assertTrue(panned[0] > 0.98, "hard left stays in the left speaker: $panned")
     }
 
     @Test
-    fun `upmixer pulls instruments at different pan positions apart`() {
-        // Three "instruments" at once: slightly left, center, slightly right. In stereo each is in both channels.
-        val n = 96_000
-        fun tone(hz: Double) = FloatArray(n) { 0.2f * sin(2 * PI * hz * it / 48_000).toFloat() }
-        val hz = listOf(440.0, 1000.0, 2500.0)
-        val gains = listOf(0.92f to 0.39f, 0.71f to 0.71f, 0.39f to 0.92f)
-        val tones = hz.map { tone(it) }
+    fun `upmixer feeds add up to the original`() {
+        val n = PartitionedConvolver.BLOCK * 100
+        val common = noise(1, n)
+        // Centered, wide, one-sided and out-of-phase content together, with attacks.
+        val x = Array(2) { c ->
+            val own = noise(2 + c, n, 0.06f)
+            val anti = noise(9, n, 0.03f)
+            FloatArray(n) { i -> (common[i] + own[i] + (if (c == 0) anti[i] else -anti[i])) * (if (i / 9000 % 2 == 0) 1f else 0.1f) }
+        }
         val block = PartitionedConvolver.BLOCK
-        val out = Array(SurroundUpmixer.SPEAKERS) { FloatArray(n) }
-        val up = SurroundUpmixer()
-        for (b in 0 until n / block) {
-            val x = Array(2) { c -> FloatArray(block) { i -> tones.indices.sumOf { t -> (tones[t][b * block + i] * gains[t].toList()[c]).toDouble() }.toFloat() } }
-            up.process(x, 0.7f).forEachIndexed { s, f -> f.copyInto(out[s], b * block) }
-        }
-        /** Share of tone [t] in each speaker. */
-        fun shares(t: Int): List<Double> {
-            val p = out.map { x ->
-                var re = 0.0; var im = 0.0
-                for (i in n / 2 until n) { re += x[i] * sin(2 * PI * hz[t] * i / 48_000); im += x[i] * kotlin.math.cos(2 * PI * hz[t] * i / 48_000) }
-                re * re + im * im
+        val late = SurroundUpmixer.LATENCY_BLOCKS * block
+        for (intensity in listOf(0f, 0.7f, 1f)) {
+            val up = SurroundUpmixer()
+            for (b in 0 until n / block) {
+                val f = up.process(Array(2) { x[it].copyOfRange(b * block, (b + 1) * block) }, intensity)
+                if (b > SurroundUpmixer.LATENCY_BLOCKS) for (c in 0..1) for (i in 0 until block) {
+                    val sum = f[c][i] + f[3 + c][i] + f[2][i] * 0.70710677f + up.bass[c][i]
+                    assertEquals(x[c][b * block + i - late], sum, 1e-4f, "intensity $intensity block $b")
+                }
             }
-            return p.map { it / p.sum() }
         }
-        val (left, center, right) = List(3) { shares(it) }
-        assertTrue(left[0] + left[3] + left[5] > 0.95 && left[3] > 0.1, "left instrument: $left")
-        assertTrue(center[2] > 0.95, "center instrument: $center")
-        assertTrue(right[1] + right[4] + right[6] > 0.95 && right[4] > 0.1, "right instrument: $right")
     }
 
     @Test
     fun `stage keeps loudness, starts without a gap, and leaves cleanly`() {
-        // A crude 7.1 set: near ear direct, far ear later and quieter, plus a tail.
+        // A crude HeSuVi set: near ear direct, far ear later and quieter, plus a tail.
         val file = wav(Array(14) { c ->
             val near = c in setOf(0, 2, 4, 6, 7, 9, 11, 13)
             val tail = noise(50 + c, 4000, 0.01f)

@@ -70,6 +70,10 @@ internal object HandoffBridge {
     fun bufferOf(track: AudioTrack?): AudioFrameBuffer? =
         ((track as? InternalAudioTrack)?.activeExecutor as? LocalAudioTrackExecutor)?.audioBuffer
 
+    /** True while [track] is still playing bridged prefix frames ahead of its own decoded audio. */
+    fun isPlayingPrefix(track: AudioTrack?): Boolean =
+        (bufferOf(track) as? BridgingFrameBuffer)?.isPrefixActive == true
+
     /**
      * Takes every frame left in [source] whose timecode is at most
      * [lastTimecode]. The source belongs to an executor that was just
@@ -119,29 +123,49 @@ internal class BridgingFrameBuffer(
     private val createdAtNanos = System.nanoTime()
     private val lock = Any()
     private val prefix = ArrayDeque(prefix)
+    @Volatile private var prefixActive = prefix.isNotEmpty()
     @Volatile private var sourceStarted = false
     private var dropPrefixOnInsert = false
 
     val prefixFrames: Int get() = synchronized(lock) { prefix.size }
+    val isPrefixActive: Boolean get() = prefixActive
 
     private fun nextPrefix(): AudioFrame? = synchronized(lock) { prefix.removeFirstOrNull() }?.let { frame ->
         if (frame.volume == 0) ImmutableAudioFrame(frame.timecode, format.silenceBytes(), 0, format) else frame
     }
 
-    override fun provide(): AudioFrame? = nextPrefix() ?: delegate.provide()
+    private fun markDelegateProvided() {
+        if (prefixActive) {
+            synchronized(lock) { prefixActive = false }
+        }
+    }
 
-    override fun provide(timeout: Long, unit: TimeUnit): AudioFrame? = nextPrefix() ?: delegate.provide(timeout, unit)
+    override fun provide(): AudioFrame? {
+        nextPrefix()?.let { return it }
+        return delegate.provide()?.also { markDelegateProvided() }
+    }
+
+    override fun provide(timeout: Long, unit: TimeUnit): AudioFrame? {
+        nextPrefix()?.let { return it }
+        return delegate.provide(timeout, unit)?.also { markDelegateProvided() }
+    }
 
     override fun provide(targetFrame: MutableAudioFrame): Boolean {
-        val frame = nextPrefix() ?: return delegate.provide(targetFrame)
-        copy(frame, targetFrame)
-        return true
+        val frame = nextPrefix()
+        if (frame != null) {
+            copy(frame, targetFrame)
+            return true
+        }
+        return delegate.provide(targetFrame).also { if (it) markDelegateProvided() }
     }
 
     override fun provide(targetFrame: MutableAudioFrame, timeout: Long, unit: TimeUnit): Boolean {
-        val frame = nextPrefix() ?: return delegate.provide(targetFrame, timeout, unit)
-        copy(frame, targetFrame)
-        return true
+        val frame = nextPrefix()
+        if (frame != null) {
+            copy(frame, targetFrame)
+            return true
+        }
+        return delegate.provide(targetFrame, timeout, unit).also { if (it) markDelegateProvided() }
     }
 
     private fun copy(frame: AudioFrame, target: MutableAudioFrame) {
@@ -159,6 +183,7 @@ internal class BridgingFrameBuffer(
             sourceStarted = true
             if (dropPrefixOnInsert) {
                 prefix.clear()
+                prefixActive = false
                 dropPrefixOnInsert = false
             }
         }
@@ -173,7 +198,12 @@ internal class BridgingFrameBuffer(
     }
 
     override fun clear() {
-        if (sourceStarted) synchronized(lock) { prefix.clear() }
+        if (sourceStarted) {
+            synchronized(lock) {
+                prefix.clear()
+                prefixActive = false
+            }
+        }
         delegate.clear()
     }
 

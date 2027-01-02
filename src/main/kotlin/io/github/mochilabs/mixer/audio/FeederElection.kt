@@ -39,6 +39,12 @@ internal class FeederElection(private val guildId: Long) {
     /** Whether [feederId] currently owns the feed; settle [claim] (via [GuildMixer.advance]) before reading. */
     fun isFeeder(feederId: Long): Boolean = electedFeeder.get() == feederId
 
+    /** Allows a seek callback to re-base [GuildMixer] unless a different live feeder owns the chain. */
+    fun allowsSeekSync(feederId: Long): Boolean {
+        val elected = electedFeeder.get()
+        return elected == 0L || elected == feederId || System.currentTimeMillis() - electedSeenAtMs.get() >= staleMs
+    }
+
     /** Called by [MixerFilter.close] when Lavaplayer tears its chain down (hot-swap, track end). */
     fun retire(feederId: Long) {
         electedFeeder.compareAndSet(feederId, 0L)

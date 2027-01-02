@@ -24,7 +24,7 @@ on:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -39,6 +39,20 @@ jobs:
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
+
+      - name: Setup Rust
+        if: ${{ !inputs.include_natives }}
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        if: ${{ !inputs.include_natives }}
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: mixer-native
+
+      - name: Run Rust unit tests
+        if: ${{ !inputs.include_natives }}
+        run: cargo test --manifest-path mixer-native/Cargo.toml --features test-hooks
 
       - name: Download native artifacts
         if: inputs.include_natives
@@ -57,6 +71,8 @@ jobs:
           NATIVE_ARGS=""
           if [ "$INCLUDE_NATIVES" = "true" ]; then
             NATIVE_ARGS="-PnativeResourcesDir=$PWD/build/generated/resources"
+          else
+            NATIVE_ARGS="-PbuildNative=true"
           fi
           if [ -n "$RELEASE_VERSION" ]; then
             ./gradlew build "-Pversion=${RELEASE_VERSION#v}" $NATIVE_ARGS
@@ -65,7 +81,28 @@ jobs:
           fi
 
       - name: Verify forced Kotlin fallback
-        run: ./gradlew test -Dmixer.native.enabled=false
+        run: >
+          ./gradlew test -Dmixer.native.enabled=false
+          --tests '*MixerNativeLoaderTest'
+          --tests '*SpatialParityTest'
+          --tests '*AnalysisParityTest'
+          --tests '*NativeTimescaleParityTest'
+          --tests '*SimpleModeGoldenTest'
+          --tests '*TempoEnvelopeTest'
+
+      - name: Verify native packaging in JAR
+        env:
+          INCLUDE_NATIVES: ${{ inputs.include_natives }}
+        run: |
+          JAR_FILE=$(ls build/libs/*.jar | head -n 1)
+          echo "Checking $JAR_FILE"
+          ENTRIES=$(jar tf "$JAR_FILE")
+          echo "$ENTRIES" | grep -qx 'natives/linux-x86-64/libmixer_native.so'
+          if [ "$INCLUDE_NATIVES" = "true" ]; then
+            echo "$ENTRIES" | grep -qx 'natives/linux-aarch64/libmixer_native.so'
+            echo "$ENTRIES" | grep -qx 'natives/darwin/libmixer_native.dylib'
+            echo "$ENTRIES" | grep -qx 'natives/win-x86-64/mixer_native.dll'
+          fi
 
       - name: Upload mixer jar
         uses: actions/upload-artifact@v4

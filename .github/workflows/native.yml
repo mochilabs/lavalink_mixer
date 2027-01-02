@@ -1,6 +1,10 @@
 name: Native Build Matrix
 
 on:
+  pull_request:
+    paths:
+      - 'mixer-native/**'
+      - '.github/workflows/native.yml'
   workflow_call:
   workflow_dispatch:
 
@@ -12,6 +16,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-unknown-linux-gnu
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: mixer-native
       - run: cargo build --release --manifest-path mixer-native/Cargo.toml --target x86_64-unknown-linux-gnu
       - run: |
           mkdir -p dist/natives/linux-x86-64
@@ -30,6 +37,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-unknown-linux-gnu
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: mixer-native
       - env:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
         run: cargo build --release --manifest-path mixer-native/Cargo.toml --target aarch64-unknown-linux-gnu
@@ -48,6 +58,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: mixer-native
       - run: |
           cargo build --release --manifest-path mixer-native/Cargo.toml --target aarch64-apple-darwin
           cargo build --release --manifest-path mixer-native/Cargo.toml --target x86_64-apple-darwin
@@ -68,6 +81,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: mixer-native
       - env:
           RUSTFLAGS: "-C target-feature=+crt-static"
         run: cargo build --release --manifest-path mixer-native/Cargo.toml --target x86_64-pc-windows-msvc

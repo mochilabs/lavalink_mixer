@@ -1,10 +1,13 @@
 use jni::objects::JByteBuffer;
 use jni::sys::{jint, jlong};
 use jni::JNIEnv;
-use std::cell::Cell;
+use std::any::Any;
+use std::cell::{Cell, RefCell, UnsafeCell};
 use std::mem::align_of;
+use std::ops::{Deref, DerefMut};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::slice;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Error codes returned across the JNI boundary. Matches `NativeError` in Kotlin.
 #[repr(i32)]
@@ -17,6 +20,8 @@ pub enum NativeError {
     BufferTooSmall = -4,
     Misaligned = -5,
     UnsupportedSampleRate = -6,
+    /// Another thread is already inside a call on the same handle.
+    Busy = -7,
     Panic = -100,
     AbiMismatch = -101,
     Internal = -199,
@@ -31,6 +36,23 @@ impl NativeError {
 
 thread_local! {
     static LAST_ERROR: Cell<jint> = const { Cell::new(0) };
+    static LAST_PANIC: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// Records a caught panic so Kotlin can log why the call failed, not only that it did.
+fn record_panic(payload: Box<dyn Any + Send>) {
+    let message = payload
+        .downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "non-string panic payload".to_string());
+    set_last_error(NativeError::Panic);
+    LAST_PANIC.with(|slot| *slot.borrow_mut() = Some(message));
+}
+
+/// Takes the message of the last panic caught on this thread, if it was not read yet.
+pub fn take_last_panic() -> Option<String> {
+    LAST_PANIC.with(|slot| slot.borrow_mut().take())
 }
 
 #[inline]
@@ -63,8 +85,8 @@ where
             set_last_error(err);
             err.code()
         }
-        Err(_) => {
-            set_last_error(NativeError::Panic);
+        Err(payload) => {
+            record_panic(payload);
             NativeError::Panic.code()
         }
     }
@@ -85,46 +107,89 @@ where
             set_last_error(err);
             0
         }
-        Err(_) => {
-            set_last_error(NativeError::Panic);
+        Err(payload) => {
+            record_panic(payload);
             0
         }
     }
 }
 
+/// Heap cell behind every stateful handle.
+///
+/// Kotlin's `NativeHandle` keeps the pointer alive while calls are in flight, but it counts
+/// callers and does not serialize them. `busy` is what makes `&mut T` exclusive.
+struct HandleCell<T> {
+    busy: AtomicBool,
+    value: UnsafeCell<T>,
+}
+
+/// Exclusive access to a handle's state; released on drop, including during unwinding.
+pub struct HandleGuard<'a, T> {
+    cell: &'a HandleCell<T>,
+}
+
+impl<T> Deref for HandleGuard<'_, T> {
+    type Target = T;
+
+    #[inline]
+    fn deref(&self) -> &T {
+        // SAFETY: `busy` was acquired by this guard, so no other reference exists.
+        unsafe { &*self.cell.value.get() }
+    }
+}
+
+impl<T> DerefMut for HandleGuard<'_, T> {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut T {
+        // SAFETY: `busy` was acquired by this guard, so no other reference exists.
+        unsafe { &mut *self.cell.value.get() }
+    }
+}
+
+impl<T> Drop for HandleGuard<'_, T> {
+    #[inline]
+    fn drop(&mut self) {
+        self.cell.busy.store(false, Ordering::Release);
+    }
+}
+
+fn checked_cell_ptr<T>(ptr: jlong) -> Result<*mut HandleCell<T>, NativeError> {
+    let raw = ptr as *mut HandleCell<T>;
+    if raw.is_null() || (raw as usize) % align_of::<HandleCell<T>>() != 0 {
+        return Err(NativeError::InvalidHandle);
+    }
+    Ok(raw)
+}
+
+/// `T: Send` because handles are created, used, and freed (by a `Cleaner`) on different threads.
 #[inline]
-pub fn box_handle<T>(value: T) -> jlong {
-    Box::into_raw(Box::new(value)) as jlong
+pub fn box_handle<T: Send>(value: T) -> jlong {
+    Box::into_raw(Box::new(HandleCell {
+        busy: AtomicBool::new(false),
+        value: UnsafeCell::new(value),
+    })) as jlong
+}
+
+/// Borrows a handle's state, or returns `Busy` if another call is already using it.
+///
+/// # Safety
+/// `ptr` must come from `box_handle::<T>` and stay alive for `'a` (Kotlin `NativeHandle`
+/// defers the destructor until no call is in flight).
+#[inline]
+pub unsafe fn borrow_handle<'a, T>(ptr: jlong) -> Result<HandleGuard<'a, T>, NativeError> {
+    let cell: &'a HandleCell<T> = &*checked_cell_ptr::<T>(ptr)?;
+    if cell.busy.swap(true, Ordering::Acquire) {
+        return Err(NativeError::Busy);
+    }
+    Ok(HandleGuard { cell })
 }
 
 /// # Safety
-/// Caller must ensure `ptr` came from `box_handle::<T>`, is still alive, and is
-/// exclusively accessed for the duration of `'a` (enforced by Kotlin `NativeHandle`).
-#[inline]
-pub unsafe fn borrow_handle<'a, T>(ptr: jlong) -> Result<&'a mut T, NativeError> {
-    if ptr == 0 {
-        return Err(NativeError::InvalidHandle);
-    }
-    let raw = ptr as *mut T;
-    if (raw as usize) % align_of::<T>() != 0 {
-        return Err(NativeError::InvalidHandle);
-    }
-    Ok(&mut *raw)
-}
-
-/// # Safety
-/// Caller must ensure `ptr` came from `box_handle::<T>` and will never be used
-/// or dropped again (enforced by Kotlin `NativeHandle` CAS + refcount).
+/// `ptr` must come from `box_handle::<T>`, have no call in flight, and never be used or
+/// dropped again (enforced by Kotlin `NativeHandle` CAS + refcount).
 #[inline]
 pub unsafe fn drop_handle<T>(ptr: jlong) -> Result<(), NativeError> {
-    if ptr == 0 {
-        return Err(NativeError::InvalidHandle);
-    }
-    let raw = ptr as *mut T;
-    if (raw as usize) % align_of::<T>() != 0 {
-        return Err(NativeError::InvalidHandle);
-    }
-    drop(Box::from_raw(raw));
+    drop(Box::from_raw(checked_cell_ptr::<T>(ptr)?));
     Ok(())
 }
 
@@ -255,6 +320,8 @@ mod tests {
         });
         assert_eq!(code, NativeError::Panic.code());
         assert_eq!(last_error(), NativeError::Panic.code());
+        assert_eq!(take_last_panic().as_deref(), Some("boom"));
+        assert_eq!(take_last_panic(), None);
 
         let ok = ffi_guard(|| Ok(7));
         assert_eq!(ok, 7);
@@ -273,18 +340,36 @@ mod tests {
     }
 
     #[test]
+    fn panic_inside_a_call_releases_the_handle() {
+        let ptr = box_handle(1_i32);
+        let code = ffi_guard(|| {
+            let _state = unsafe { borrow_handle::<i32>(ptr)? };
+            panic!("boom {}", 7);
+        });
+        assert_eq!(code, NativeError::Panic.code());
+        assert_eq!(take_last_panic().as_deref(), Some("boom 7"));
+        unsafe {
+            assert!(borrow_handle::<i32>(ptr).is_ok());
+            drop_handle::<i32>(ptr).unwrap();
+        }
+    }
+
+    #[test]
     fn handle_box_borrow_drop_roundtrip() {
         let ptr = box_handle(42_i32);
         assert_ne!(ptr, 0);
         unsafe {
-            let v = borrow_handle::<i32>(ptr).unwrap();
+            let mut v = borrow_handle::<i32>(ptr).unwrap();
             assert_eq!(*v, 42);
             *v = 99;
+            // A second caller is rejected while the first still holds the state.
+            assert_eq!(borrow_handle::<i32>(ptr).err(), Some(NativeError::Busy));
+            drop(v);
             assert_eq!(*borrow_handle::<i32>(ptr).unwrap(), 99);
             drop_handle::<i32>(ptr).unwrap();
         }
         unsafe {
-            assert_eq!(borrow_handle::<i32>(0), Err(NativeError::InvalidHandle));
+            assert_eq!(borrow_handle::<i32>(0).err(), Some(NativeError::InvalidHandle));
             assert_eq!(drop_handle::<i32>(0), Err(NativeError::InvalidHandle));
         }
     }

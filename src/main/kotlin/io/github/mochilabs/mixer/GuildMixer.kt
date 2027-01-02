@@ -51,6 +51,7 @@ class GuildMixer(
         settings.spatialTone,
         nativeEnabled = config.nativeEnabled,
         nativeSpatialEnabled = config.nativeSpatialEnabled,
+        guildId = guildId,
     )
     /** Name of the selected HRTF, `aura` for the built-in head model. */
     @Volatile var spatialHrtf: String = config.defaultHrtf().name

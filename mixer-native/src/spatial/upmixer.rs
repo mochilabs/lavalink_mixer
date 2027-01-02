@@ -1,3 +1,4 @@
+use crate::ffi::NativeError;
 use crate::fft::{
     c2r_1024_scaled, r2c_1024, scratch_len_c2r_1024, scratch_len_r2c_1024, BINS_1024, FFT_1024,
 };
@@ -76,7 +77,12 @@ impl SurroundUpmixer {
         self.cross.fill(0.0);
     }
 
-    pub fn process(&mut self, left: &[f32; HOP], right: &[f32; HOP], intensity: f32) {
+    pub fn process(
+        &mut self,
+        left: &[f32; HOP],
+        right: &[f32; HOP],
+        intensity: f32,
+    ) -> Result<(), NativeError> {
         let win = window();
         let channels = [left, right];
         for (c, ch_in) in channels.iter().enumerate() {
@@ -85,21 +91,21 @@ impl SurroundUpmixer {
             for i in 0..SIZE {
                 self.scratch_time[i] = self.history[c][i] * win[i];
             }
-            let _ = r2c_1024(
+            r2c_1024(
                 &mut self.scratch_time,
                 &mut self.in_spec[c],
                 &mut self.r2c_scratch,
-            );
+            )?;
         }
 
         self.split(intensity);
 
         for slot in 0..7 {
-            let _ = c2r_1024_scaled(
+            c2r_1024_scaled(
                 &mut self.out_spec[slot],
                 &mut self.scratch_time,
                 &mut self.c2r_scratch,
-            );
+            )?;
             let sum = &mut self.overlap[slot];
             sum.copy_within(HOP..SIZE, 0);
             sum[SIZE - HOP..SIZE].fill(0.0);
@@ -112,6 +118,7 @@ impl SurroundUpmixer {
                 self.bass[slot - SPEAKERS].copy_from_slice(&sum[..HOP]);
             }
         }
+        Ok(())
     }
 
     fn split(&mut self, intensity: f32) {

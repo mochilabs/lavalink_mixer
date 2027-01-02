@@ -30,7 +30,10 @@ internal class NativeTimescaleFilter private constructor(
     private val planarOut = Array(channels) { FloatArray(MAX_OUT_FRAMES) }
     private val cleanable: Cleaner.Cleanable = CLEANER.register(this, CleanAction(handle))
 
-    /** Exact consumed source milli-samples corresponding to the chunk currently passed to [downstream]. */
+    /**
+     * Exact source progress, in milli-samples, of the chunk currently passed to [downstream].
+     * Negative when the chunk contains a backward splice.
+     */
     var lastEmittedSourceMilliSamples: Long = 0L
         private set
 
@@ -147,7 +150,7 @@ internal class NativeTimescaleFilter private constructor(
         if (err == NativeError.PANIC) {
             MixerNativeLoader.disableGlobally("timescale_panic:$op")
         }
-        throw IllegalStateException("Native timescale $op failed (${err.name})")
+        throw IllegalStateException("Native timescale $op failed (${NativeError.describe(rc)})")
     }
 
     companion object {
@@ -165,21 +168,22 @@ internal class NativeTimescaleFilter private constructor(
             val ptr = try {
                 NativeTimescaleBridge.nativeCreate(channels, sampleRate)
             } catch (t: Throwable) {
-                MixerNativeLoader.warnThrottled(
-                    "Native timescale create failed ({}); falling back to LinkedTimescaleFilter",
-                    t.message ?: t.javaClass.simpleName,
+                NativeLog.warn(
+                    "timescale.create",
+                    "could not create the time-stretcher: ${t.message ?: t.javaClass.simpleName}; using SoundTouch",
                     t,
                 )
                 return null
             }
             if (ptr == 0L) {
-                val err = NativeError.fromCode(NativeBridge.nativeLastError())
-                MixerNativeLoader.warnThrottled(
-                    "Native timescale create returned null ({}); falling back to LinkedTimescaleFilter",
-                    err.name,
+                val err = NativeError.describe(NativeBridge.nativeLastError())
+                NativeLog.warn(
+                    "timescale.create",
+                    "could not create the time-stretcher ($channels ch, $sampleRate Hz): $err; using SoundTouch",
                 )
                 return null
             }
+            NativeLog.debug { "created time-stretcher ($channels ch, $sampleRate Hz)" }
             val handle = NativeHandle(ptr) { NativeTimescaleBridge.nativeDestroy(it) }
             return NativeTimescaleFilter(downstream, channels, handle)
         }

@@ -32,8 +32,8 @@ internal class NativeHrirDataRef private constructor(
             }
             val ptr = NativeSpatialBridge.nativeCreateHrirData(flat, lengths, speakers, gain)
             if (ptr == 0L) {
-                val err = NativeError.fromCode(NativeBridge.nativeLastError())
-                MixerNativeLoader.warnThrottled("Failed to create native HRIR data ({})", err.name)
+                val err = NativeError.describe(NativeBridge.nativeLastError())
+                NativeLog.warn("spatial.hrir", "could not prepare impulse responses ($speakers speakers): $err; using Kotlin for this HRTF")
                 return null
             }
             return NativeHrirDataRef(NativeHandle(ptr) { NativeSpatialBridge.nativeDestroyHrirData(it) })
@@ -50,6 +50,7 @@ internal abstract class NativeSpatialStageBase(
     override val primeSamples: Int,
     private val handle: NativeHandle,
     private val label: String,
+    private val guildId: Long?,
     private val fallbackFactory: () -> SpatialStage,
 ) : SpatialStage {
     private val directBuf = DirectFloatBuffer(SpatialRenderer.MAX_BLOCK * 2)
@@ -103,14 +104,15 @@ internal abstract class NativeSpatialStageBase(
             fb.put(left, off, n)
             fb.put(right, off, n)
             val code = NativeSpatialBridge.nativeSpatialProcess(ptr, directBuf.bytes, n, from, to)
-            if (code == NativeError.OK.code) {
+            if (code >= 0) {
                 fb.rewind()
                 fb.get(left, off, n)
                 fb.get(right, off, n)
             }
             code
         }
-        if (rc == NativeError.OK.code || handle.isClosed) return
+        if (rc > 0) reportRepair(rc)
+        if (rc >= 0 || handle.isClosed) return
 
         tripFallback(rc)
         fallback().process(left, right, off, n, from, to)
@@ -125,15 +127,23 @@ internal abstract class NativeSpatialStageBase(
         tripFallback(code)
     }
 
+    private fun reportRepair(flags: Int) {
+        if (flags and NativeSpatialBridge.REPAIRED_INPUT != 0) {
+            NativeLog.warn("spatial.input", "$label got NaN or infinite samples on guild $guildId; replaced them with silence")
+        }
+        if (flags and NativeSpatialBridge.REPAIRED_STATE != 0) {
+            NativeLog.warn("spatial.state", "$label rendered invalid audio on guild $guildId; reset the stage")
+        }
+    }
+
     private fun tripFallback(rc: Int) {
         if (!nativeFailed) {
             nativeFailed = true
-            val err = NativeError.fromCode(rc)
-            MixerNativeLoader.warnThrottled(
-                "Native {} failed ({}); falling back to Kotlin implementation",
-                "$label:${err.name}",
+            NativeLog.warn(
+                "spatial.process",
+                "$label failed on guild $guildId: ${NativeError.describe(rc)}; using Kotlin for this stage",
             )
-            if (err == NativeError.PANIC) {
+            if (rc == NativeError.PANIC.code) {
                 MixerNativeLoader.disableGlobally("spatial_panic:$label")
             }
             cleanable.clean()
@@ -155,26 +165,29 @@ internal class NativeFocusStage private constructor(
     preset: FocusPreset,
     tone: Boolean,
     makeup: Float,
+    guildId: Long?,
 ) : NativeSpatialStageBase(
     primeSamples = FocusStage.LATENCY + PartitionedConvolver.BLOCK,
     handle = handle,
     label = "FocusStage(${preset.wireName})",
+    guildId = guildId,
     fallbackFactory = { FocusStage(preset, tone, makeup) },
 ) {
     companion object {
-        fun createOrFallback(preset: FocusPreset, tone: Boolean): SpatialStage {
+        fun createOrFallback(preset: FocusPreset, tone: Boolean, guildId: Long? = null): SpatialStage {
             val makeup = FocusStage.makeupFor(preset, tone)
             val sidesRef = FocusStage.SIDES.nativeRefOrNull() ?: return FocusStage(preset, tone, makeup)
             val ptr = sidesRef.handle.withHandle(0L) { sidesPtr ->
                 NativeSpatialBridge.nativeCreateFocusStage(preset.ordinal, tone, makeup, sidesPtr)
             }
             if (ptr == 0L) {
-                val err = NativeError.fromCode(NativeBridge.nativeLastError())
-                MixerNativeLoader.warnThrottled("Failed to create native FocusStage ({})", err.name)
+                val err = NativeError.describe(NativeBridge.nativeLastError())
+                NativeLog.warn("spatial.create", "could not create FocusStage(${preset.wireName}) for guild $guildId: $err; using Kotlin")
                 return FocusStage(preset, tone, makeup)
             }
             val handle = NativeHandle(ptr) { NativeSpatialBridge.nativeDestroySpatialStage(it) }
-            return NativeFocusStage(handle, preset, tone, makeup)
+            NativeLog.debug { "created FocusStage(${preset.wireName}) for guild $guildId" }
+            return NativeFocusStage(handle, preset, tone, makeup, guildId)
         }
     }
 }
@@ -182,25 +195,28 @@ internal class NativeFocusStage private constructor(
 internal class NativeHrirStage private constructor(
     handle: NativeHandle,
     set: HrirSet,
+    guildId: Long?,
 ) : NativeSpatialStageBase(
     primeSamples = PartitionedConvolver.BLOCK * (3 + (if (set.speakers == SurroundUpmixer.SPEAKERS) SurroundUpmixer.LATENCY_BLOCKS else 0)),
     handle = handle,
     label = "HrirStage(${set.speakers}ch)",
+    guildId = guildId,
     fallbackFactory = { HrirStage(set) },
 ) {
     companion object {
-        fun createOrFallback(set: HrirSet): SpatialStage {
+        fun createOrFallback(set: HrirSet, guildId: Long? = null): SpatialStage {
             val dataRef = set.nativeRefOrNull() ?: return HrirStage(set)
             val ptr = dataRef.handle.withHandle(0L) { dataPtr ->
                 NativeSpatialBridge.nativeCreateHrirStage(dataPtr)
             }
             if (ptr == 0L) {
-                val err = NativeError.fromCode(NativeBridge.nativeLastError())
-                MixerNativeLoader.warnThrottled("Failed to create native HrirStage ({})", err.name)
+                val err = NativeError.describe(NativeBridge.nativeLastError())
+                NativeLog.warn("spatial.create", "could not create HrirStage(${set.speakers}ch) for guild $guildId: $err; using Kotlin")
                 return HrirStage(set)
             }
             val handle = NativeHandle(ptr) { NativeSpatialBridge.nativeDestroySpatialStage(it) }
-            return NativeHrirStage(handle, set)
+            NativeLog.debug { "created HrirStage(${set.speakers}ch) for guild $guildId" }
+            return NativeHrirStage(handle, set, guildId)
         }
     }
 }

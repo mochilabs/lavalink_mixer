@@ -131,7 +131,10 @@ internal object NativeAnalysisBuffers {
         }
         if (totalFrames <= 0L) return null
         val neededLong = totalFrames * channels.toLong()
-        if (neededLong > MAX_ANALYSIS_FLOATS.toLong()) return null
+        if (neededLong > MAX_ANALYSIS_FLOATS.toLong()) {
+            NativeLog.debug { "analysis window of $totalFrames samples x $channels ch exceeds the native buffer; using Kotlin" }
+            return null
+        }
 
         val frameCount = totalFrames.toInt()
         val neededFloats = neededLong.toInt()

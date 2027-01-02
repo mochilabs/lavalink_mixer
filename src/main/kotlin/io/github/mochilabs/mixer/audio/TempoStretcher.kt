@@ -152,6 +152,8 @@ class TempoStretcher(
         return LinkedTimescaleFilter(nativeOutput, channels, sampleRate)
     }
 
+    private fun delegateName(): String = if (delegate is NativeTimescaleFilter) "mixer_native" else "SoundTouch"
+
     override fun process(input: Array<FloatArray>, offset: Int, length: Int) {
         if (length <= 0) return
         var cursor = offset
@@ -196,7 +198,7 @@ class TempoStretcher(
                     // or a genuine sink error); not a native converter fault.
                     throw failure
                 }
-                if (!nativeFailed) log.warn("Timescale audio filter failed; falling back to unshifted audio: {}", t.message, t)
+                if (!nativeFailed) log.warn("{} time-stretcher failed; playing at the original tempo until the next transition: {}", delegateName(), t.message, t)
                 nativeFailed = true
                 runCatching { delegate?.close() }
                 delegate = null
@@ -231,7 +233,7 @@ class TempoStretcher(
         } catch (t: Throwable) {
             val failure = downstreamFailure
             if (failure != null) throw failure
-            if (!nativeFailed) log.warn("Timescale audio filter flush failed; falling back to unshifted audio: {}", t.message, t)
+            if (!nativeFailed) log.warn("{} time-stretcher failed while flushing; playing at the original tempo until the next transition: {}", delegateName(), t.message, t)
             nativeFailed = true
             runCatching { delegate?.close() }
             delegate = null

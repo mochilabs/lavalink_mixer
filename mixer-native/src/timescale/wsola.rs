@@ -192,11 +192,7 @@ impl TimescaleProcessor {
                     self.out_data[c].extend_from_slice(src);
                 }
             }
-            let actual_end_milli = self.ring.total_pushed() * 1000;
-            let consumed_milli = (actual_end_milli - self.reported_src_milli).max(0);
-            if actual_end_milli > self.reported_src_milli {
-                self.reported_src_milli = actual_end_milli;
-            }
+            let consumed_milli = self.advance_reported_to(self.ring.total_pushed());
             self.out_segments.push_back(OutSegment {
                 total_out: rem,
                 emitted_out: 0,
@@ -206,6 +202,17 @@ impl TimescaleProcessor {
             self.nominal_src_pos = self.tail_src_pos as f64;
         }
         self.ring.discard_before(self.tail_src_pos);
+    }
+
+    /// Moves the reported source position to `src_pos` and returns the signed milli-sample
+    /// delta. A backward splice replays source audio, so its delta can be negative; clamping
+    /// it would leave the reported position ahead of the audible one.
+    #[inline]
+    fn advance_reported_to(&mut self, src_pos: i64) -> i64 {
+        let actual_milli = src_pos * 1000;
+        let delta = actual_milli - self.reported_src_milli;
+        self.reported_src_milli = actual_milli;
+        delta
     }
 
     fn synthesize_available(&mut self, at_eof: bool) {
@@ -234,10 +241,11 @@ impl TimescaleProcessor {
                 self.has_prev_frame = true;
                 self.tail_src_pos = start_abs + hop as i64;
                 self.reported_src_milli = self.tail_src_pos * 1000;
+                // Relative to this segment's start: after `flush()` it is not sample 0.
                 self.nominal_src_pos = if is_unity {
                     self.tail_src_pos as f64
                 } else {
-                    self.tail_src_pos as f64 * active_speed
+                    start_abs as f64 + hop as f64 * active_speed
                 };
                 self.out_segments.push_back(OutSegment {
                     total_out: hop,
@@ -265,11 +273,7 @@ impl TimescaleProcessor {
                 }
                 self.tail_src_pos = in_a + hop as i64;
                 self.nominal_src_pos = self.tail_src_pos as f64;
-                let actual_milli = self.tail_src_pos * 1000;
-                let consumed_milli = (actual_milli - self.reported_src_milli).max(0);
-                if actual_milli > self.reported_src_milli {
-                    self.reported_src_milli = actual_milli;
-                }
+                let consumed_milli = self.advance_reported_to(self.tail_src_pos);
                 self.out_segments.push_back(OutSegment {
                     total_out: hop,
                     emitted_out: 0,
@@ -291,7 +295,7 @@ impl TimescaleProcessor {
             }
 
             // Allow full bass-period backward splices (e.g. 110Hz = 436 samples @ 48kHz)
-            // without clamping to `in_a - hop`; monotonicity is enforced on `reported_src_milli`.
+            // without clamping to `in_a - hop`. Such a hop reports negative source progress.
             let lo_abs = (search_center - self.w_seek)
                 .max(self.ring.head_abs())
                 .max(0);
@@ -317,11 +321,7 @@ impl TimescaleProcessor {
             }
 
             let next_tail = in_b + hop as i64;
-            let actual_milli = next_tail * 1000;
-            let consumed_milli = (actual_milli - self.reported_src_milli).max(0);
-            if actual_milli > self.reported_src_milli {
-                self.reported_src_milli = actual_milli;
-            }
+            let consumed_milli = self.advance_reported_to(next_tail);
             self.tail_src_pos = next_tail;
             self.nominal_src_pos += hop as f64 * active_speed;
 
@@ -345,7 +345,8 @@ impl TimescaleProcessor {
     }
 
     /// Pops up to `max_frames` planar samples into `flat_out` (stride = `max_frames`)
-    /// and returns `(out_frames, consumed_source_milli_samples, has_more)`.
+    /// and returns `(out_frames, source_progress_milli_samples, has_more)`. The progress is
+    /// signed: it is negative when the popped frames contain a backward splice.
     pub fn pop_output(&mut self, flat_out: &mut [f32], max_frames: usize) -> (usize, i64, bool) {
         let avail = self.available_output_frames();
         let n = avail.min(max_frames);
@@ -377,9 +378,10 @@ impl TimescaleProcessor {
             let left = seg.total_out - seg.emitted_out;
             let take = rem.min(left);
             let t_out = seg.total_out as i64;
-            let old_m = (seg.emitted_out as i64 * seg.total_src_milli + t_out / 2) / t_out;
+            // `div_euclid` rounds negative progress the same way, so partial pops still telescope.
+            let old_m = (seg.emitted_out as i64 * seg.total_src_milli + t_out / 2).div_euclid(t_out);
             seg.emitted_out += take;
-            let new_m = (seg.emitted_out as i64 * seg.total_src_milli + t_out / 2) / t_out;
+            let new_m = (seg.emitted_out as i64 * seg.total_src_milli + t_out / 2).div_euclid(t_out);
             src_milli += new_m - old_m;
             rem -= take;
             if seg.emitted_out >= seg.total_out {

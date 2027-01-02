@@ -1,14 +1,18 @@
 use super::ring::PlanarRing;
 
 /// Computes `(dot(a, b), sum(b * b))` over `a.len()` samples.
+///
+/// # Panics
+/// If the lengths differ. The SIMD kernels read both slices through raw pointers, so this
+/// must hold in release builds too.
 #[inline]
 pub fn dot_and_energy(a: &[f32], b: &[f32]) -> (f32, f32) {
-    debug_assert_eq!(a.len(), b.len());
+    assert_eq!(a.len(), b.len());
 
     #[cfg(target_arch = "x86_64")]
     {
         if std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma") {
-            // SAFETY: runtime check verified AVX2 and FMA support.
+            // SAFETY: AVX2 and FMA were detected at runtime; lengths are equal (asserted above).
             return unsafe { dot_and_energy_avx2(a, b) };
         }
     }
@@ -16,7 +20,7 @@ pub fn dot_and_energy(a: &[f32], b: &[f32]) -> (f32, f32) {
     #[cfg(target_arch = "aarch64")]
     {
         if std::arch::is_aarch64_feature_detected!("neon") {
-            // SAFETY: NEON is standard on AArch64 and verified above.
+            // SAFETY: NEON was detected at runtime; lengths are equal (asserted above).
             return unsafe { dot_and_energy_neon(a, b) };
         }
     }
@@ -266,4 +270,28 @@ pub fn find_best_splice_pos(
     }
 
     best_pos
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn simd_dot_and_energy_match_scalar() {
+        // Lengths around the 4/8/16-wide kernels' tails.
+        for n in [0usize, 1, 3, 7, 8, 15, 16, 17, 31, 511, 512] {
+            let a: Vec<f32> = (0..n).map(|i| (i as f32 * 0.37).sin()).collect();
+            let b: Vec<f32> = (0..n).map(|i| (i as f32 * 0.53).cos()).collect();
+            let (d, e) = dot_and_energy(&a, &b);
+            let (ds, es) = dot_and_energy_scalar(&a, &b);
+            assert!((d - ds).abs() < 1e-3, "n={n}: dot {d} vs {ds}");
+            assert!((e - es).abs() < 1e-3, "n={n}: energy {e} vs {es}");
+        }
+    }
+
+    #[test]
+    #[should_panic]
+    fn dot_and_energy_rejects_mismatched_lengths() {
+        dot_and_energy(&[0.0; 64], &[0.0; 8]);
+    }
 }

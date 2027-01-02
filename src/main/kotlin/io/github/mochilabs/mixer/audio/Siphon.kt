@@ -54,6 +54,7 @@ class SiphonQueue(
         pushExact(input, offset, length, (length * sourceSpeed * 1000.0).roundToLong())
     }
 
+    /** [sourceMilliSamples] is signed: a stretcher splicing backward replays source audio. */
     fun pushExact(input: Array<FloatArray>, offset: Int, length: Int, sourceMilliSamples: Long) {
         if (length <= 0) return
         val copy = Array(input.size) { c -> input[c].copyOfRange(offset, offset + length) }
@@ -112,8 +113,9 @@ class SiphonQueue(
     private fun sourceProgress(frame: Frame, samples: Int): Long {
         val totalLen = frame.channels[0].size.toLong()
         if (totalLen <= 0L) return 0L
-        val endMilli = ((frame.offset + samples).toLong() * frame.totalSourceMilliSamples + totalLen / 2L) / totalLen
-        val startMilli = (frame.offset.toLong() * frame.totalSourceMilliSamples + totalLen / 2L) / totalLen
+        // Progress can be negative (backward splice); plain `/` would round it the other way.
+        val endMilli = Math.floorDiv((frame.offset + samples).toLong() * frame.totalSourceMilliSamples + totalLen / 2L, totalLen)
+        val startMilli = Math.floorDiv(frame.offset.toLong() * frame.totalSourceMilliSamples + totalLen / 2L, totalLen)
         return endMilli - startMilli
     }
 

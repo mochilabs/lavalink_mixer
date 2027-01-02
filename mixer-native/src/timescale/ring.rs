@@ -54,27 +54,10 @@ impl PlanarRing {
         }
     }
 
-    /// Pushes `frames` from explicit per-channel slices (mono-replicated if needed).
-    #[cfg(test)]
-    pub fn push_slices(&mut self, slices: &[&[f32]], frames: usize) {
-        if frames == 0 {
-            return;
-        }
-        for c in 0..self.channels {
-            let src_ch = c.min(slices.len() - 1);
-            self.data[c].extend_from_slice(&slices[src_ch][..frames]);
-        }
-    }
-
     #[inline]
     pub fn slice_at(&self, ch: usize, abs_start: i64, len: usize) -> &[f32] {
         let rel = (abs_start - self.head_abs) as usize;
         &self.data[ch][rel..rel + len]
-    }
-
-    #[inline]
-    pub fn channel_data(&self, ch: usize) -> &[f32] {
-        &self.data[ch]
     }
 
     /// Drops samples strictly before `keep_from_abs` once enough slack accumulates.

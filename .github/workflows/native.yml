@@ -29,20 +29,18 @@ jobs:
           path: dist/natives/
 
   linux-aarch64:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-22.04-arm
     steps:
       - uses: actions/checkout@v4
-      - name: Install aarch64 cross-linker
-        run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-unknown-linux-gnu
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: mixer-native
-      - env:
-          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
-        run: cargo build --release --manifest-path mixer-native/Cargo.toml --target aarch64-unknown-linux-gnu
+      # Runs on real ARM hardware: the NEON kernels are compiled out on x86.
+      - run: cargo test --release --manifest-path mixer-native/Cargo.toml --features test-hooks
+      - run: cargo build --release --manifest-path mixer-native/Cargo.toml --target aarch64-unknown-linux-gnu
       - run: |
           mkdir -p dist/natives/linux-aarch64
           cp mixer-native/target/aarch64-unknown-linux-gnu/release/libmixer_native.so dist/natives/linux-aarch64/
@@ -52,7 +50,7 @@ jobs:
           path: dist/natives/
 
   darwin-universal:
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -61,6 +59,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: mixer-native
+      - run: cargo test --release --manifest-path mixer-native/Cargo.toml --features test-hooks
       - run: |
           cargo build --release --manifest-path mixer-native/Cargo.toml --target aarch64-apple-darwin
           cargo build --release --manifest-path mixer-native/Cargo.toml --target x86_64-apple-darwin

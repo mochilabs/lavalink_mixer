@@ -10,6 +10,12 @@ import java.nio.ByteBuffer
  * [MixerNativeLoader.isSpatialAvailable] before invoking any method here.
  */
 internal object NativeSpatialBridge {
+    /** [nativeSpatialProcess] flag: NaN or infinite input samples were replaced with silence. */
+    const val REPAIRED_INPUT = 1
+
+    /** [nativeSpatialProcess] flag: the stage rendered non-finite audio and was reset. */
+    const val REPAIRED_STATE = 2
+
     @JvmStatic
     external fun nativeCreateHrirData(
         responsesFlat: FloatArray,
@@ -32,6 +38,7 @@ internal object NativeSpatialBridge {
     @JvmStatic
     external fun nativeCreateHrirStage(hrirDataPtr: Long): Long
 
+    /** Returns a negative [NativeError] code, or a combination of the `REPAIRED_*` flags (0: nothing to report). */
     @JvmStatic
     external fun nativeSpatialProcess(
         handle: Long,

@@ -81,9 +81,9 @@ object TransitionFeatureAnalyzer {
             candBuf,
         )
         if (rc != NativeError.OK.code) {
-            MixerNativeLoader.warnThrottled(
-                "nativeAnalyzeFeatures failed; falling back to Kotlin ({})",
-                NativeError.fromCode(rc).name,
+            NativeLog.warn(
+                "analysis.features",
+                "transition feature analysis failed (${packed.channels} ch, ${packed.frames} samples): ${NativeError.describe(rc)}; using Kotlin",
             )
             return null
         }

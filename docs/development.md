@@ -190,6 +190,21 @@ Default `./gradlew build` works without Rust installed and falls back to the Kot
 | `-Dmixer.native.enabled=false` | Disables all native DSP paths and forces Kotlin/lavadsp fallback |
 | `-Dmixer.native.{spatial,analysis,timescale}.enabled=false` | Disables an individual native DSP module |
 
+Everything about the library is logged by `NativeLog` and starts with `mixer_native:`.
+
+| Level | What it reports |
+| --- | --- |
+| INFO | At startup: platform, ABI, SIMD level, then which implementation (`native` or `kotlin`, with the reason) each module uses |
+| WARN | The library could not be loaded, or an operation failed or repaired bad audio. Runtime warnings say what is used instead and appear at most once a minute per operation, with a count of those held back |
+| ERROR | A panic turned native DSP off for all guilds until Lavalink restarts |
+| DEBUG | Stage creation, load failure stack traces, and analyses too long for the native buffer |
+
+```yaml
+logging:
+  level:
+    io.github.mochilabs.mixer.NativeLog: DEBUG
+```
+
 Benchmark tasks (opt-in, run with `-PbuildNative=true` to compare native against Kotlin/lavadsp):
 
 ```bash
@@ -212,7 +227,10 @@ If `MIXER_VERSION` is set, it takes precedence over the property.
 The Maven artifact ID is `mixer-plugin`; the local JAR basename follows
 the project name `lavalink_mixer`.
 
-CI build jobs use Java 17 and `./gradlew build`. Markdown-only changes are
+CI build jobs use Java 17, run the Rust unit tests, and run
+`./gradlew build -PbuildNative=true`. Changes under `mixer-native/` also build all
+four native targets (`native.yml`); the two ARM runners run the Rust tests there,
+because the NEON kernels are compiled out on x86. Markdown-only changes are
 excluded by the build workflow. Release workflows attach JARs to GitHub
 releases and publish the Maven artifact to GitHub Packages.
 

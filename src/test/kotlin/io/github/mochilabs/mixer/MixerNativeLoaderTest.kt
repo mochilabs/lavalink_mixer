@@ -144,6 +144,8 @@ class MixerNativeLoaderTest {
         // Panic must be caught by catch_unwind and returned as NativeError.PANIC.
         assertEquals(NativeError.PANIC.code, NativeBridge.nativeTestPanic())
         assertEquals(NativeError.PANIC.code, NativeBridge.nativeLastError())
+        assertEquals("PANIC: intentional test panic", NativeError.describe(NativeError.PANIC.code))
+        assertNull(NativeBridge.nativeTakeLastPanic())
 
         // Invalid constructor arg returns 0 handle + LAST_ERROR = INVALID_ARG.
         assertEquals(0L, NativeBridge.nativeTestCreate(Float.NaN))

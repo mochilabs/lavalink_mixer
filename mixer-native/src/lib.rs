@@ -8,11 +8,11 @@ pub mod spatial;
 pub mod timescale;
 
 use jni::objects::JClass;
-use jni::sys::jint;
+use jni::sys::{jint, jstring};
 use jni::JNIEnv;
 
 /// Must match `NativeBridge.ABI_VERSION` in Kotlin.
-pub const ABI_VERSION: jint = 1;
+pub const ABI_VERSION: jint = 2;
 
 /// Feature bitmask returned by `nativeBuildFeatures()`.
 pub const FEATURE_SPATIAL: jint = 1 << 0;
@@ -61,6 +61,34 @@ pub extern "system" fn Java_io_github_mochilabs_mixer_NativeBridge_nativeLastErr
     ffi::last_error()
 }
 
+/// SIMD kernels this CPU selects: 0 = scalar, 1 = AVX2+FMA, 2 = NEON.
+#[no_mangle]
+pub extern "system" fn Java_io_github_mochilabs_mixer_NativeBridge_nativeSimdLevel(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+) -> jint {
+    #[cfg(target_arch = "x86_64")]
+    if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma") {
+        return 1;
+    }
+    if cfg!(target_arch = "aarch64") {
+        2
+    } else {
+        0
+    }
+}
+
+/// Message of the last panic caught on the calling thread, or `null`. Reading it clears it.
+#[no_mangle]
+pub extern "system" fn Java_io_github_mochilabs_mixer_NativeBridge_nativeTakeLastPanic(
+    env: JNIEnv<'_>,
+    _class: JClass<'_>,
+) -> jstring {
+    ffi::take_last_panic()
+        .and_then(|message| env.new_string(message).ok())
+        .map_or(std::ptr::null_mut(), |s| s.into_raw())
+}
+
 #[cfg(feature = "test-hooks")]
 mod test_hooks {
     use crate::ffi::{
@@ -100,7 +128,7 @@ mod test_hooks {
         len_floats: jint,
     ) -> jint {
         ffi_guard(|| {
-            let state = unsafe { borrow_handle::<TestState>(handle)? };
+            let mut state = unsafe { borrow_handle::<TestState>(handle)? };
             let samples = unsafe { direct_f32_slice_mut(&env, &buf, offset_floats, len_floats)? };
             for sample in samples.iter_mut() {
                 *sample *= state.gain;
@@ -139,7 +167,7 @@ mod tests {
 
     #[test]
     fn abi_and_features_match_defaults() {
-        assert_eq!(ABI_VERSION, 1);
+        assert_eq!(ABI_VERSION, 2);
         let bits = build_features();
         assert_eq!(cfg!(feature = "spatial"), (bits & FEATURE_SPATIAL) != 0);
         assert_eq!(cfg!(feature = "analysis"), (bits & FEATURE_ANALYSIS) != 0);

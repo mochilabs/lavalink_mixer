@@ -17,9 +17,48 @@ use jni::JNIEnv;
 use std::mem::align_of;
 use std::sync::Arc;
 
+/// What a stage had to repair to keep its output finite, so Kotlin can log it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Repairs {
+    /// NaN or infinite input samples were replaced with silence.
+    pub input: bool,
+    /// The stage rendered non-finite audio and was reset.
+    pub state: bool,
+}
+
+impl Repairs {
+    /// Must match `NativeSpatialBridge.REPAIRED_*` in Kotlin.
+    fn flags(self) -> jint {
+        jint::from(self.input) | jint::from(self.state) << 1
+    }
+}
+
 pub trait SpatialStageImpl {
     fn reset(&mut self);
-    fn process(&mut self, left: &mut [f32], right: &mut [f32], from: f32, to: f32);
+    /// Renders in place. On error the block is partly written and the caller must fall back.
+    fn process(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        from: f32,
+        to: f32,
+    ) -> Result<Repairs, NativeError>;
+}
+
+/// Silences a NaN or infinite input sample. Every stage is recursive, so a single one would
+/// otherwise stay in its state and mute the guild until the next reset.
+#[inline]
+pub(crate) fn finite_or_zero(x: f32, repaired: &mut bool) -> f32 {
+    if x.is_finite() {
+        x
+    } else {
+        *repaired = true;
+        0.0
+    }
+}
+
+pub(crate) fn all_finite(channels: &[[f32; convolver::BLOCK]; 2]) -> bool {
+    channels.iter().flatten().all(|x| x.is_finite())
 }
 
 enum NativeSpatialStage {
@@ -148,15 +187,15 @@ pub extern "system" fn Java_io_github_mochilabs_mixer_NativeSpatialBridge_native
         if samples < 0 || !from.is_finite() || !to.is_finite() {
             return Err(NativeError::InvalidArg);
         }
-        let stage = unsafe { borrow_handle::<NativeSpatialStage>(handle)? };
+        let mut stage = unsafe { borrow_handle::<NativeSpatialStage>(handle)? };
         if samples == 0 {
             return Ok(NativeError::Ok.code());
         }
         let total_floats = samples.checked_mul(2).ok_or(NativeError::InvalidArg)?;
         let slice = unsafe { direct_f32_slice_mut(&env, &buf, 0, total_floats)? };
         let (left, right) = slice.split_at_mut(samples as usize);
-        stage.as_stage_mut().process(left, right, from, to);
-        Ok(NativeError::Ok.code())
+        let repairs = stage.as_stage_mut().process(left, right, from, to)?;
+        Ok(repairs.flags())
     })
 }
 
@@ -167,7 +206,7 @@ pub extern "system" fn Java_io_github_mochilabs_mixer_NativeSpatialBridge_native
     handle: jlong,
 ) -> jint {
     ffi_guard(|| {
-        let stage = unsafe { borrow_handle::<NativeSpatialStage>(handle)? };
+        let mut stage = unsafe { borrow_handle::<NativeSpatialStage>(handle)? };
         stage.as_stage_mut().reset();
         Ok(NativeError::Ok.code())
     })
@@ -222,7 +261,7 @@ mod tests {
         let mut br = [0.0_f32; convolver::BLOCK];
         for at in (0..n).step_by(convolver::BLOCK) {
             let feeds = [&x0[at..at + convolver::BLOCK], &x1[at..at + convolver::BLOCK]];
-            conv.process(&feeds, &mut bl, &mut br);
+            conv.process(&feeds, &mut bl, &mut br).unwrap();
             out_l[at..at + convolver::BLOCK].copy_from_slice(&bl);
             out_r[at..at + convolver::BLOCK].copy_from_slice(&br);
         }
@@ -240,6 +279,50 @@ mod tests {
                     (got - want as f32).abs() < 1e-4,
                     "ear {ear} sample {i}: got {got}, want {want}"
                 );
+            }
+        }
+    }
+
+    fn stages() -> Vec<(&'static str, Box<dyn SpatialStageImpl>)> {
+        let stereo = || HrirIrData::from_flat(&[0.1; 40], &[10; 4], 2, 1.0).unwrap();
+        let surround = HrirIrData::from_flat(&[0.1; 100], &[10; 10], 5, 1.0).unwrap();
+        let focus = FocusStage::new(FocusPreset::Focus, true, 1.0, stereo()).unwrap();
+        vec![
+            ("focus", Box::new(focus)),
+            ("hrir stereo", Box::new(HrirStage::new(stereo()))),
+            ("hrir surround", Box::new(HrirStage::new(surround))),
+        ]
+    }
+
+    #[test]
+    fn a_bad_sample_never_poisons_the_stage() {
+        // `f32::MAX` is finite but overflows to infinity inside the power estimates.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, f32::MAX] {
+            for (name, mut stage) in stages() {
+                let mut last_peak = 0.0_f32;
+                let mut seen = Repairs::default();
+                for chunk in 0..60 {
+                    let mut l: Vec<f32> = (0..960)
+                        .map(|i| ((chunk * 960 + i) as f32 * 0.03).sin() * 0.3)
+                        .collect();
+                    let mut r = l.clone();
+                    if chunk == 20 {
+                        l[5] = bad;
+                    }
+                    let repairs = stage.process(&mut l, &mut r, 0.7, 0.7).unwrap();
+                    assert!(chunk >= 20 || repairs == Repairs::default(), "{name}: false alarm");
+                    seen.input |= repairs.input;
+                    seen.state |= repairs.state;
+                    assert!(
+                        l.iter().chain(&r).all(|v| v.is_finite()),
+                        "{name}: non-finite output in chunk {chunk} after {bad}"
+                    );
+                    last_peak = l.iter().fold(0.0, |m, v| m.max(v.abs()));
+                }
+                assert!(last_peak > 0.01, "{name}: still silent after {bad}");
+                // Every repair is reported, and through the flag that names its cause.
+                assert_eq!(seen.input, !bad.is_finite(), "{name}: input flag for {bad}");
+                assert!(!seen.state || bad.is_finite(), "{name}: state flag for {bad}");
             }
         }
     }

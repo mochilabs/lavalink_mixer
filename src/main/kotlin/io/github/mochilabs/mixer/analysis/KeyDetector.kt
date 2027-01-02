@@ -55,9 +55,9 @@ object KeyDetector {
             out,
         )
         if (rc != NativeError.OK.code) {
-            MixerNativeLoader.warnThrottled(
-                "nativeDetectKey failed; falling back to Kotlin ({})",
-                NativeError.fromCode(rc).name,
+            NativeLog.warn(
+                "analysis.key",
+                "key detection failed (${packed.channels} ch, ${packed.frames} samples): ${NativeError.describe(rc)}; using Kotlin",
             )
             return null
         }

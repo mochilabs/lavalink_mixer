@@ -4,7 +4,7 @@ use crate::fft::{
 };
 use crate::spatial::convolver::{HrirIrData, PartitionedConvolver, BLOCK};
 use crate::spatial::renderer::SpatialRenderer;
-use crate::spatial::SpatialStageImpl;
+use crate::spatial::{all_finite, finite_or_zero, Repairs, SpatialStageImpl};
 use rustfft::num_complex::Complex;
 use std::f64::consts::PI;
 use std::sync::{Arc, OnceLock};
@@ -443,15 +443,7 @@ impl FocusStage {
         })
     }
 
-    #[cfg(test)]
-    pub fn render_block_for_test(&mut self, in_l: &[f32; BLOCK], in_r: &[f32; BLOCK], strength: f32) -> (&[f32; BLOCK], &[f32; BLOCK]) {
-        self.input[0].copy_from_slice(in_l);
-        self.input[1].copy_from_slice(in_r);
-        self.render(strength);
-        (&self.output[0], &self.output[1])
-    }
-
-    fn render(&mut self, strength: f32) {
+    fn render(&mut self, strength: f32) -> Result<(), NativeError> {
         let tbl = tables();
         for c in 0..2 {
             self.history[c].copy_within(BLOCK..SIZE, 0);
@@ -459,11 +451,11 @@ impl FocusStage {
             for i in 0..SIZE {
                 self.scratch_time[i] = self.history[c][i] * tbl.window[i];
             }
-            let _ = r2c_1024(
+            r2c_1024(
                 &mut self.scratch_time,
                 &mut self.in_spec[c],
                 &mut self.r2c_scratch,
-            );
+            )?;
         }
 
         if self.tone {
@@ -473,11 +465,11 @@ impl FocusStage {
         self.mix(strength, tbl);
 
         for slot in 0..6 {
-            let _ = c2r_1024_scaled(
+            c2r_1024_scaled(
                 &mut self.out_spec[slot],
                 &mut self.scratch_time,
                 &mut self.c2r_scratch,
-            );
+            )?;
             let sum = &mut self.overlap[slot];
             sum.copy_within(BLOCK..SIZE, 0);
             sum[SIZE - BLOCK..SIZE].fill(0.0);
@@ -491,7 +483,7 @@ impl FocusStage {
             let side_feeds: [&[f32]; 2] = [&self.blocks[2], &self.blocks[3]];
             let (out_l_slice, out_r_slice) = self.side_out.split_at_mut(1);
             self.sides
-                .process(&side_feeds, &mut out_l_slice[0], &mut out_r_slice[0]);
+                .process(&side_feeds, &mut out_l_slice[0], &mut out_r_slice[0])?;
         }
         self.room
             .render_wet(&self.blocks[4], &self.blocks[5], BLOCK);
@@ -526,6 +518,7 @@ impl FocusStage {
         }
         let (out_l, out_r) = self.output.split_at_mut(1);
         self.limiter.process(&mut out_l[0], &mut out_r[0]);
+        Ok(())
     }
 
     fn shape(&mut self, strength: f32, tbl: &FocusTables) {
@@ -719,14 +712,21 @@ impl SpatialStageImpl for FocusStage {
         self.fill = 0;
     }
 
-    fn process(&mut self, left: &mut [f32], right: &mut [f32], from: f32, to: f32) {
+    fn process(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        from: f32,
+        to: f32,
+    ) -> Result<Repairs, NativeError> {
+        let mut repairs = Repairs::default();
         let n = left.len();
         let inv_n = 1.0_f32 / (n as f32);
         for i in 0..n {
             let level = from + (to - from) * ((i + 1) as f32) * inv_n;
             let blend = (level * FULL_BLEND).min(1.0);
-            let l = left[i];
-            let r = right[i];
+            let l = finite_or_zero(left[i], &mut repairs.input);
+            let r = finite_or_zero(right[i], &mut repairs.input);
             left[i] = l + (self.output[0][self.fill] - l) * blend;
             right[i] = r + (self.output[1][self.fill] - r) * blend;
             self.input[0][self.fill] = l;
@@ -734,8 +734,14 @@ impl SpatialStageImpl for FocusStage {
             self.fill += 1;
             if self.fill == BLOCK {
                 self.fill = 0;
-                self.render(level / REFERENCE);
+                self.render(level / REFERENCE)?;
+                if !all_finite(&self.output) {
+                    // Finite but absurd input can still overflow inside the stage.
+                    self.reset();
+                    repairs.state = true;
+                }
             }
         }
+        Ok(repairs)
     }
 }

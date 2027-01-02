@@ -48,7 +48,7 @@ pub extern "system" fn Java_io_github_mochilabs_mixer_NativeTimescaleBridge_nati
     speed: jdouble,
 ) -> jint {
     ffi_guard(|| {
-        let proc = unsafe { borrow_handle::<TimescaleProcessor>(handle)? };
+        let mut proc = unsafe { borrow_handle::<TimescaleProcessor>(handle)? };
         proc.set_speed(speed).map_err(|_| NativeError::InvalidArg)?;
         Ok(NativeError::Ok.code())
     })
@@ -61,7 +61,7 @@ pub extern "system" fn Java_io_github_mochilabs_mixer_NativeTimescaleBridge_nati
     handle: jlong,
 ) -> jint {
     ffi_guard(|| {
-        let proc = unsafe { borrow_handle::<TimescaleProcessor>(handle)? };
+        let mut proc = unsafe { borrow_handle::<TimescaleProcessor>(handle)? };
         proc.reset();
         Ok(NativeError::Ok.code())
     })
@@ -80,7 +80,7 @@ pub extern "system" fn Java_io_github_mochilabs_mixer_NativeTimescaleBridge_nati
     meta_buf: JByteBuffer<'_>,
 ) -> jint {
     ffi_guard(|| {
-        let proc = unsafe { borrow_handle::<TimescaleProcessor>(handle)? };
+        let mut proc = unsafe { borrow_handle::<TimescaleProcessor>(handle)? };
         if in_frames < 0 || in_stride_frames < in_frames || out_cap_frames <= 0 {
             return Err(NativeError::InvalidArg);
         }
@@ -120,7 +120,7 @@ pub extern "system" fn Java_io_github_mochilabs_mixer_NativeTimescaleBridge_nati
     meta_buf: JByteBuffer<'_>,
 ) -> jint {
     ffi_guard(|| {
-        let proc = unsafe { borrow_handle::<TimescaleProcessor>(handle)? };
+        let mut proc = unsafe { borrow_handle::<TimescaleProcessor>(handle)? };
         if out_cap_frames <= 0 {
             return Err(NativeError::InvalidArg);
         }
@@ -149,7 +149,7 @@ pub extern "system" fn Java_io_github_mochilabs_mixer_NativeTimescaleBridge_nati
     meta_buf: JByteBuffer<'_>,
 ) -> jint {
     ffi_guard(|| {
-        let proc = unsafe { borrow_handle::<TimescaleProcessor>(handle)? };
+        let mut proc = unsafe { borrow_handle::<TimescaleProcessor>(handle)? };
         if out_cap_frames <= 0 {
             return Err(NativeError::InvalidArg);
         }
@@ -396,6 +396,130 @@ mod tests {
             assert!(
                 (tail_src - tail_out * 1000).abs() < 100,
                 "rate={rate}: unity tail mismatch tail_src={tail_src} tail_out={tail_out}"
+            );
+        }
+    }
+
+    fn noise(len: usize) -> Vec<f32> {
+        let mut r = 12_345u32;
+        (0..len)
+            .map(|_| {
+                r ^= r << 13;
+                r ^= r >> 17;
+                r ^= r << 5;
+                (r as f32 / u32::MAX as f32 - 0.5) * 0.6
+            })
+            .collect()
+    }
+
+    fn chord(len: usize) -> Vec<f32> {
+        (0..len)
+            .map(|i| {
+                let t = i as f64 / 48_000.0;
+                let sum: f64 = [110.0, 138.59, 164.81, 220.0]
+                    .iter()
+                    .map(|f| (2.0 * PI * f * t).sin())
+                    .sum();
+                (sum * 0.15) as f32
+            })
+            .collect()
+    }
+
+    /// At 48 kHz every 256-sample hop starts where the previous frame has full weight, so
+    /// `out[k * 256]` is exactly the source sample the reported position must point at.
+    const HOP: usize = 256;
+
+    fn drain_checked(
+        proc: &mut TimescaleProcessor,
+        input: &[f32],
+        out: &mut Vec<f32>,
+        src_milli: &mut i64,
+        went_back: &mut bool,
+    ) {
+        // Odd pop size: partial reads of one hop must telescope without rounding drift.
+        let mut buf = [0.0f32; 100];
+        loop {
+            let to_boundary = HOP - out.len() % HOP;
+            let want = to_boundary.min(buf.len());
+            let (got, milli, more) = proc.pop_output(&mut buf[..want], want);
+            if got > 0 {
+                if out.len() % HOP == 0 {
+                    assert_eq!(*src_milli % 1000, 0, "hop boundary must be a whole source sample");
+                    let pos = (*src_milli / 1000) as usize;
+                    assert!(
+                        (buf[0] - input[pos]).abs() < 1e-6,
+                        "out[{}] is not source sample {pos}",
+                        out.len()
+                    );
+                }
+                out.extend_from_slice(&buf[..got]);
+                *src_milli += milli;
+                *went_back |= milli < 0;
+            }
+            if !more {
+                break;
+            }
+        }
+    }
+
+    #[test]
+    fn reported_position_is_the_audible_source_sample_for_noise_and_chords() {
+        let len = 48_000 * 4;
+        for (name, input, splices_back) in [("noise", noise(len), true), ("chord", chord(len), false)] {
+            for &speed in &[0.94, 0.97, 1.03, 1.06] {
+                let mut proc = TimescaleProcessor::new(1, 48_000).unwrap();
+                proc.set_speed(speed).unwrap();
+                let (mut out, mut src, mut went_back) = (Vec::new(), 0i64, false);
+                for c in input.chunks(240) {
+                    proc.push_and_process(c, c.len(), c.len(), 1);
+                    drain_checked(&mut proc, &input, &mut out, &mut src, &mut went_back);
+                }
+                proc.flush();
+                let mut buf = vec![0.0f32; 8192];
+                while proc.available_output_frames() > 0 {
+                    src += proc.pop_output(&mut buf, 8192).1;
+                }
+                assert_eq!(src, len as i64 * 1000, "{name} speed={speed}: EOF source sum");
+                if splices_back {
+                    assert!(went_back, "{name} speed={speed}: no backward splice was exercised");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn processing_continues_seamlessly_after_flush() {
+        let input = noise(48_000 * 6);
+        for &speed in &[0.94, 1.06] {
+            let mut proc = TimescaleProcessor::new(1, 48_000).unwrap();
+            proc.set_speed(speed).unwrap();
+            let mut buf = vec![0.0f32; 8192];
+            let mut src = 0i64;
+            let mut out_after = 0usize;
+            let flush_at = 800;
+            for (i, c) in input.chunks(240).enumerate() {
+                proc.push_and_process(c, c.len(), c.len(), 1);
+                if i == flush_at {
+                    proc.flush();
+                }
+                let mut got_now = 0;
+                while proc.available_output_frames() > 0 {
+                    let (got, milli, _) = proc.pop_output(&mut buf, 8192);
+                    got_now += got;
+                    src += milli;
+                }
+                if i == flush_at {
+                    assert_eq!(src, (flush_at as i64 + 1) * 240 * 1000);
+                } else if i > flush_at {
+                    out_after += got_now;
+                    assert!(got_now <= 4 * HOP, "speed={speed}: burst of {got_now} replayed samples");
+                }
+            }
+            let expected = (input.len() - (flush_at + 1) * 240) as f64 / speed;
+            // The unflushed lookahead (search window plus one frame) is all that may be missing.
+            assert!(
+                (out_after as f64 - expected).abs() < 1_500.0,
+                "speed={speed}: {out_after} samples after flush, expected about {expected:.0}"
             );
         }
     }

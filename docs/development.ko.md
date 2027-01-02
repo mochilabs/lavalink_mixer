@@ -104,6 +104,21 @@ logging:
 | `-Dmixer.native.enabled=false` | 전체 네이티브 경로 비활성화 및 Kotlin/lavadsp 강제 폴백 |
 | `-Dmixer.native.{spatial,analysis,timescale}.enabled=false` | 개별 네이티브 모듈만 비활성화 |
 
+라이브러리 관련 로그는 모두 `NativeLog`가 남기며 `mixer_native:`로 시작합니다.
+
+| 레벨 | 내용 |
+| --- | --- |
+| INFO | 시작 시 플랫폼·ABI·SIMD 수준, 이어서 모듈별로 쓰는 구현(`native` 또는 `kotlin`)과 그 이유 |
+| WARN | 라이브러리 로드 실패, 작업 실패, 잘못된 오디오 복구. 실행 중 경고는 대신 무엇을 쓰는지 알려 주며, 작업별로 1분에 한 번만 남기고 그사이 생략한 횟수를 함께 적습니다 |
+| ERROR | 패닉으로 모든 길드의 네이티브 DSP가 꺼짐(Lavalink를 재시작할 때까지) |
+| DEBUG | 스테이지 생성, 로드 실패 스택 트레이스, 네이티브 버퍼보다 긴 분석 |
+
+```yaml
+logging:
+  level:
+    io.github.mochilabs.mixer.NativeLog: DEBUG
+```
+
 벤치마크 태스크(선택 실행, 네이티브 비교 시 `-PbuildNative=true` 지정):
 
 ```bash
@@ -111,6 +126,8 @@ logging:
 ./gradlew analysisBenchmark -PbuildNative=true
 ./gradlew timescaleBenchmark -PbuildNative=true
 ```
+
+CI는 Rust 단위 테스트와 `./gradlew build -PbuildNative=true`를 실행합니다. `mixer-native/`를 바꾸면 `native.yml`이 네 타겟도 빌드합니다. NEON 코드는 x86에서 컴파일되지 않으므로 그중 ARM 러너 두 곳에서 Rust 테스트를 함께 돌립니다.
 
 ## 빌드 버전 및 API 스키마 관리
 

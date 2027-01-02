@@ -236,6 +236,7 @@ fn compute_goertzel_powers(
     #[cfg(target_arch = "x86_64")]
     {
         if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
+            // SAFETY: AVX2 and FMA were detected at runtime; array sizes are fixed by the types.
             unsafe {
                 goertzel_powers_avx2_fma(mono, hann, coeffs, out_powers);
             }
@@ -244,6 +245,7 @@ fn compute_goertzel_powers(
     }
     #[cfg(target_arch = "aarch64")]
     {
+        // SAFETY: NEON is a baseline AArch64 feature; array sizes are fixed by the types.
         unsafe {
             goertzel_powers_neon(mono, hann, coeffs, out_powers);
         }

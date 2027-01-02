@@ -54,6 +54,7 @@ class MixerPlugin(
         if (config.nativeEnabled) {
             MixerNativeLoader.ensureLoaded(config.nativeEnabled)
         }
+        MixerNativeLoader.logStatus(config)
         // Lets a client decode the idle carrier track from its TrackStart/TrackEnd events.
         runCatching { playerManager.registerSourceManager(SilenceSourceManager) }
         scheduler.scheduleAtFixedRate(::loop, 0, 20, TimeUnit.MILLISECONDS)

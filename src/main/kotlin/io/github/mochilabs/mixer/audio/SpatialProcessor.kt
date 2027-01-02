@@ -24,6 +24,7 @@ class SpatialProcessor(
     private var tone: Boolean = true,
     private val nativeEnabled: Boolean = true,
     private val nativeSpatialEnabled: Boolean = true,
+    private val guildId: Long? = null,
 ) : AutoCloseable {
     /** The stage to use. Created on first use, off the audio thread, so guilds that never enable it pay no memory. */
     @Volatile private var wanted: SpatialStage? = null
@@ -73,8 +74,8 @@ class SpatialProcessor(
         val useNative = MixerNativeLoader.isSpatialAvailable(nativeEnabled, nativeSpatialEnabled)
         return when (val e = engine) {
             null -> SpatialRenderer()
-            is FocusPreset -> if (useNative) NativeFocusStage.createOrFallback(e, tone) else FocusStage(e, tone)
-            is HrirSet -> if (useNative) NativeHrirStage.createOrFallback(e) else HrirStage(e)
+            is FocusPreset -> if (useNative) NativeFocusStage.createOrFallback(e, tone, guildId) else FocusStage(e, tone)
+            is HrirSet -> if (useNative) NativeHrirStage.createOrFallback(e, guildId) else HrirStage(e)
         }
     }
 

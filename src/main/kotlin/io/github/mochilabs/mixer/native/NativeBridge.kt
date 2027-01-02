@@ -11,7 +11,7 @@ import java.nio.ByteBuffer
  */
 internal object NativeBridge {
     /** Must match `ABI_VERSION` in `mixer-native/src/lib.rs`. */
-    const val ABI_VERSION: Int = 1
+    const val ABI_VERSION: Int = 2
 
     const val FEATURE_SPATIAL: Int = 1 shl 0
     const val FEATURE_ANALYSIS: Int = 1 shl 1
@@ -25,6 +25,14 @@ internal object NativeBridge {
 
     @JvmStatic
     external fun nativeLastError(): Int
+
+    /** SIMD kernels this CPU selects: 0 = scalar, 1 = AVX2+FMA, 2 = NEON. */
+    @JvmStatic
+    external fun nativeSimdLevel(): Int
+
+    /** Message of the last panic caught on the calling thread, or null. Reading it clears it. */
+    @JvmStatic
+    external fun nativeTakeLastPanic(): String?
 
     // Test-only probes compiled only when Cargo feature `test-hooks` is enabled.
     // Must not be marked `internal` (Kotlin mangles internal names with `$<module>`, breaking JNI lookup).

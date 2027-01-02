@@ -1,13 +1,11 @@
 package io.github.mochilabs.mixer
 
 import com.github.natanbc.nativeloader.NativeLibLoader
-import org.slf4j.LoggerFactory
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Loads the bundled `mixer_native` binary once through `dev.arbjerg:native-loader:0.0.1`
- * and gates access with ABI checks, system properties, and throttled fallback logging.
+ * and gates access with ABI checks, system properties, and reports the outcome through [NativeLog].
  */
 internal object MixerNativeLoader {
     const val LIB_NAME = "mixer_native"
@@ -16,12 +14,8 @@ internal object MixerNativeLoader {
     const val PROP_ANALYSIS_ENABLED = "mixer.native.analysis.enabled"
     const val PROP_TIMESCALE_ENABLED = "mixer.native.timescale.enabled"
 
-    private const val WARN_THROTTLE_MS = 60_000L
-
-    private val log = LoggerFactory.getLogger(MixerNativeLoader::class.java)
     private val loadLock = Any()
     private val globalDisabled = AtomicBoolean(false)
-    private val lastWarnAt = AtomicLong(0L)
 
     @Volatile private var state: LoadState = LoadState.Unloaded
     @Volatile private var runtimeDisableReason: String? = null
@@ -109,23 +103,36 @@ internal object MixerNativeLoader {
         )
     }
 
-    /** Trips a process-wide fallback switch after a fatal native error (e.g., repeated panics). */
-    fun disableGlobally(reason: String, cause: Throwable? = null) {
-        runtimeDisableReason = reason
-        if (globalDisabled.compareAndSet(false, true)) {
-            warnThrottled("Disabling mixer_native globally, falling back to Kotlin: {}", reason, cause)
+    /**
+     * One startup line with the implementation each DSP module will use and why. A failed load
+     * was already reported by [ensureLoaded].
+     */
+    fun logStatus(config: MixerConfig) {
+        when {
+            !config.nativeEnabled -> NativeLog.info("off (mixer.nativeEnabled=false); all DSP uses Kotlin/lavadsp")
+            !isEnabledBySystemProperty(PROP_ENABLED) -> NativeLog.info("off (-D$PROP_ENABLED); all DSP uses Kotlin/lavadsp")
+            state is LoadState.Loaded -> NativeLog.info(
+                listOf(
+                    "spatial=" + implementation(NativeBridge.FEATURE_SPATIAL, config.nativeSpatialEnabled, "nativeSpatialEnabled", PROP_SPATIAL_ENABLED),
+                    "analysis=" + implementation(NativeBridge.FEATURE_ANALYSIS, config.nativeAnalysisEnabled, "nativeAnalysisEnabled", PROP_ANALYSIS_ENABLED),
+                    "timescale=" + implementation(NativeBridge.FEATURE_TIMESCALE, config.nativeTimescaleEnabled, "nativeTimescaleEnabled", PROP_TIMESCALE_ENABLED),
+                ).joinToString(", "),
+            )
         }
     }
 
-    fun warnThrottled(message: String, detail: String, cause: Throwable? = null) {
-        val now = System.currentTimeMillis()
-        val prev = lastWarnAt.get()
-        if (now - prev >= WARN_THROTTLE_MS && lastWarnAt.compareAndSet(prev, now)) {
-            if (cause != null) {
-                log.warn(message, detail, cause)
-            } else {
-                log.warn(message, detail)
-            }
+    private fun implementation(featureBit: Int, configEnabled: Boolean, configKey: String, property: String): String = when {
+        !configEnabled -> "kotlin (mixer.$configKey=false)"
+        !isEnabledBySystemProperty(property) -> "kotlin (-D$property)"
+        buildFeatures() and featureBit == 0 -> "kotlin (not in this build)"
+        else -> "native"
+    }
+
+    /** Trips a process-wide fallback switch after a native panic. Logged once, never throttled. */
+    fun disableGlobally(reason: String) {
+        runtimeDisableReason = reason
+        if (globalDisabled.compareAndSet(false, true)) {
+            NativeLog.error("disabled for all guilds after a panic ($reason); new DSP uses Kotlin/lavadsp until Lavalink restarts")
         }
     }
 
@@ -134,16 +141,22 @@ internal object MixerNativeLoader {
         abiProbe: () -> Int,
         featuresProbe: () -> Int,
     ): LoadState {
+        val platform = "${System.getProperty("os.name")}/${System.getProperty("os.arch")}"
+        val startedAt = System.nanoTime()
         return try {
             loaderAction()
             val abi = abiProbe()
             if (abi != NativeBridge.ABI_VERSION) {
-                val reason = "abi_mismatch:expected=${NativeBridge.ABI_VERSION},actual=$abi"
-                warnThrottled("mixer_native ABI mismatch; falling back to Kotlin ({})", reason)
-                return LoadState.Failed(reason)
+                NativeLog.warnOnce(
+                    "library ABI $abi does not match the plugin's ${NativeBridge.ABI_VERSION} on $platform; " +
+                        "all DSP uses Kotlin/lavadsp. Rebuild the JAR and the library together.",
+                )
+                return LoadState.Failed("abi_mismatch:expected=${NativeBridge.ABI_VERSION},actual=$abi")
             }
             val features = featuresProbe()
-            log.info("mixer_native loaded: abiVersion={} features=0x{}", abi, Integer.toHexString(features))
+            val simd = runCatching { NativeBridge.nativeSimdLevel() }.map(::simdName).getOrDefault("unknown")
+            val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000
+            NativeLog.info("loaded in $elapsedMs ms: platform=$platform abi=$abi features=0x${Integer.toHexString(features)} simd=$simd")
             LoadState.Loaded(abi, features)
         } catch (t: Throwable) {
             when (t) {
@@ -153,12 +166,21 @@ internal object MixerNativeLoader {
                 is IllegalStateException,
                 is java.io.IOException -> {
                     val reason = "${t.javaClass.simpleName}: ${t.message ?: "load failed"}"
-                    warnThrottled("mixer_native unavailable; falling back to Kotlin ({})", reason, t)
+                    // Expected for a JAR built without Rust, so the stack trace stays at DEBUG.
+                    NativeLog.warnOnce("not available on $platform ($reason); all DSP uses Kotlin/lavadsp")
+                    NativeLog.debug(t) { "load failure details" }
                     LoadState.Failed(reason)
                 }
                 else -> throw t
             }
         }
+    }
+
+    private fun simdName(level: Int): String = when (level) {
+        0 -> "scalar (slow: this CPU lacks AVX2/FMA)"
+        1 -> "avx2+fma"
+        2 -> "neon"
+        else -> "unknown"
     }
 
     private fun defaultLoad() {
@@ -176,7 +198,7 @@ internal object MixerNativeLoader {
             state = LoadState.Unloaded
             globalDisabled.set(false)
             runtimeDisableReason = null
-            lastWarnAt.set(0L)
+            NativeLog.resetForTest()
         }
     }
 }

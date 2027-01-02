@@ -1,5 +1,5 @@
 use crate::analysis::spectral_flux::{compute_spectral_flux, FluxWeights};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::f64::consts::PI;
 
 const FRAMES_PER_SECOND: i32 = 100;
@@ -259,8 +259,9 @@ pub fn detect(
     }
     let (accent_signal, accent_variance) = detrend(&accents);
 
-    let mut candidate_grids: HashMap<usize, (f64, f64, f32)> = HashMap::new();
-    let mut accent_confs: HashMap<usize, f32> = HashMap::new();
+    // Ordered maps: ties between lags must resolve to the shortest one, as in Kotlin.
+    let mut candidate_grids: BTreeMap<usize, (f64, f64, f32)> = BTreeMap::new();
+    let mut accent_confs: BTreeMap<usize, f32> = BTreeMap::new();
     for &(lag, conf) in &candidates {
         let refined = refine_lag(&detrended, variance, lag, min_lag, max_lag);
         let supported = supported_onset_period(&onsets, lag, refined).unwrap_or(refined);
@@ -450,8 +451,8 @@ fn supported_onset_period(onsets: &[Onset], lag: usize, auto_refined_lag: f64) -
 fn resolve_subdivision(
     fast_lag: usize,
     onsets: &[Onset],
-    grids: &HashMap<usize, (f64, f64, f32)>,
-    accent_confs: &HashMap<usize, f32>,
+    grids: &BTreeMap<usize, (f64, f64, f32)>,
+    accent_confs: &BTreeMap<usize, f32>,
 ) -> usize {
     let &(fast_period, fast_phase, _) = &grids[&fast_lag];
     let fast_bpm = 60_000.0 / (fast_period * HOP_MS);
@@ -940,4 +941,29 @@ fn stats(a: &[f32]) -> (f32, f32) {
     }
     let std = (var_acc / n).sqrt();
     (mean as f32, std as f32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn subdivision_tie_resolves_to_the_shortest_lag() {
+        // Strong beats every 60 hops with weak off-beats: 200 BPM should halve to 100 BPM,
+        // and both half-tempo candidates score the same.
+        let onsets: Vec<Onset> = (0..40)
+            .map(|i| {
+                let weight = if i % 2 == 0 { 1.0 } else { 0.1 };
+                Onset { hop: i as f64 * 30.0, weight, salience: weight }
+            })
+            .collect();
+        for _ in 0..32 {
+            let grids = [30usize, 61, 59]
+                .into_iter()
+                .map(|lag| (lag, (if lag == 30 { 30.0 } else { 60.0 }, 0.0, 1.0)))
+                .collect();
+            let confs = [(30usize, 0.9_f32), (61, 0.9), (59, 0.9)].into_iter().collect();
+            assert_eq!(resolve_subdivision(30, &onsets, &grids, &confs), 59);
+        }
+    }
 }

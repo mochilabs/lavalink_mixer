@@ -162,8 +162,8 @@ class LoudnessMeter(
             if (ptr != 0L) {
                 handle = NativeHandle(ptr) { NativeAnalysisBridge.nativeLoudnessDestroy(it) }
             } else {
-                val err = NativeError.fromCode(NativeBridge.nativeLastError())
-                MixerNativeLoader.warnThrottled("nativeLoudnessCreate failed; using Kotlin fallback ({})", err.name)
+                val err = NativeError.describe(NativeBridge.nativeLastError())
+                NativeLog.warn("analysis.loudness", "could not create the loudness meter ($sampleRate Hz): $err; using Kotlin")
             }
         }
         nativeHandle = handle
@@ -206,9 +206,9 @@ class LoudnessMeter(
                 }
                 if (rc != NativeError.OK.code) {
                     nativeFailed = true
-                    MixerNativeLoader.warnThrottled(
-                        "nativeLoudnessFeed failed mid-stream; aborting loudness result ({})",
-                        NativeError.fromCode(rc).name,
+                    NativeLog.warn(
+                        "analysis.loudness",
+                        "loudness feed failed: ${NativeError.describe(rc)}; this scan gives no loudness, so its track is not normalized",
                     )
                     return
                 }
@@ -273,9 +273,9 @@ class LoudnessMeter(
             }
             if (rc != NativeError.OK.code) {
                 nativeFailed = true
-                MixerNativeLoader.warnThrottled(
-                    "nativeLoudnessFinish failed; aborting loudness result ({})",
-                    NativeError.fromCode(rc).name,
+                NativeLog.warn(
+                    "analysis.loudness",
+                    "loudness finish failed: ${NativeError.describe(rc)}; this scan gives no loudness, so its track is not normalized",
                 )
                 return null
             }

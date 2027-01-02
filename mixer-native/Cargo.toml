@@ -19,10 +19,8 @@ test-hooks = []
 
 [dependencies]
 jni = "0.21"
-num-complex = "0.4"
 realfft = "3.4"
 rustfft = "6.2"
-wide = "0.7"
 
 [profile.release]
 opt-level = 3

@@ -214,6 +214,50 @@ class NativeTimescaleParityTest {
     }
 
     @Test
+    fun `reported source position is the audible source sample for noise`() {
+        assumeTrue(
+            MixerNativeLoader.isTimescaleAvailable(true, true),
+            "mixer_native timescale feature not loaded",
+        )
+
+        // At 48 kHz each 256-sample hop starts where one frame has full weight, so the PCM there
+        // is exactly the source sample the queue's cursor must name. Clicks cannot show this:
+        // only broadband audio makes WSOLA splice backward.
+        val hop = 256
+        val random = java.util.Random(7)
+        val input = FloatArray(48_000 * 4) { (random.nextFloat() - 0.5f) * 0.6f }
+        for (speed in listOf(0.94, 0.97, 1.03, 1.06)) {
+            val queue = SiphonQueue()
+            val factory = SiphonFactory(queue, enableTimescale = true)
+            factory.setSpeed(speed)
+            val chain = factory.buildChain(null, StandardAudioDataFormats.DISCORD_PCM_S16_LE, dummyOutput())
+            val filter = chain.first() as FloatPcmAudioFilter
+            try {
+                var pos = 0
+                while (pos < input.size) {
+                    val n = minOf(960, input.size - pos)
+                    filter.process(arrayOf(input, input), pos, n)
+                    pos += n
+                }
+                assertFalse(factory.nativeFailed)
+                val out = Array(2) { FloatArray(hop) }
+                var source = 0L
+                var wentBack = false
+                while (queue.pendingSamples >= hop) {
+                    val read = queue.takeWithSource(hop, 2, out)
+                    assertEquals(0L, source % 1000L)
+                    assertEquals(input[(source / 1000L).toInt()], out[0][0], 1e-6f, "speed=$speed source=$source")
+                    source += read.sourceMilliSamples
+                    wentBack = wentBack || read.sourceMilliSamples < 0
+                }
+                assertTrue(wentBack, "speed=$speed: no backward splice was exercised")
+            } finally {
+                chain.forEach { it.close() }
+            }
+        }
+    }
+
+    @Test
     fun `440Hz and 110Hz sine pitch accuracy, OLA continuity, and low-end phase coherence`() {
         assumeTrue(
             MixerNativeLoader.isTimescaleAvailable(true, true),

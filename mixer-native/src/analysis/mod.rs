@@ -211,7 +211,7 @@ pub extern "system" fn Java_io_github_mochilabs_mixer_NativeAnalysisBridge_nativ
     frames: jint,
 ) -> jint {
     ffi_guard(|| {
-        let meter = unsafe { borrow_handle::<LoudnessMeter>(handle)? };
+        let mut meter = unsafe { borrow_handle::<LoudnessMeter>(handle)? };
         let (ch, fr, total_jint) = checked_planar_len(channels, frames)?;
         if fr == 0 {
             return Ok(NativeError::Ok.code());
@@ -254,7 +254,7 @@ pub extern "system" fn Java_io_github_mochilabs_mixer_NativeAnalysisBridge_nativ
     handle: jlong,
 ) -> jint {
     ffi_guard(|| {
-        let meter = unsafe { borrow_handle::<LoudnessMeter>(handle)? };
+        let mut meter = unsafe { borrow_handle::<LoudnessMeter>(handle)? };
         meter.reset();
         Ok(NativeError::Ok.code())
     })

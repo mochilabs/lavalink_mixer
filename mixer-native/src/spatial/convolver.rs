@@ -156,7 +156,12 @@ impl PartitionedConvolver {
         }
     }
 
-    pub fn process(&mut self, feeds: &[&[f32]], out_l: &mut [f32], out_r: &mut [f32]) {
+    pub fn process(
+        &mut self,
+        feeds: &[&[f32]],
+        out_l: &mut [f32],
+        out_r: &mut [f32],
+    ) -> Result<(), NativeError> {
         let parts = self.ir.partitions;
         let speakers = self.ir.speakers;
         debug_assert_eq!(feeds.len(), speakers);
@@ -172,7 +177,7 @@ impl PartitionedConvolver {
             win.copy_within(BLOCK..SIZE, 0);
             win[BLOCK..SIZE].copy_from_slice(&feeds[s][..BLOCK]);
             self.time_scratch.copy_from_slice(win);
-            let _ = r2c_1024(&mut self.time_scratch, &mut self.freq_scratch, &mut self.r2c_scratch);
+            r2c_1024(&mut self.time_scratch, &mut self.freq_scratch, &mut self.r2c_scratch)?;
             let dst = self.newest * speakers + s;
             let dst_re = &mut self.feed_re[dst].0;
             let dst_im = &mut self.feed_im[dst].0;
@@ -189,10 +194,10 @@ impl PartitionedConvolver {
 
         let (sum_re0, sum_re1) = self.sum_re.split_at_mut(1);
         let (sum_im0, sum_im1) = self.sum_im.split_at_mut(1);
-        let yr0 = &mut sum_re0[0].0;
-        let yr1 = &mut sum_re1[0].0;
-        let yi0 = &mut sum_im0[0].0;
-        let yi1 = &mut sum_im1[0].0;
+        let yr0 = &mut sum_re0[0];
+        let yr1 = &mut sum_re1[0];
+        let yi0 = &mut sum_im0[0];
+        let yi1 = &mut sum_im1[0];
 
         for p in 0..parts {
             let feed_p = if self.newest + p >= parts {
@@ -203,12 +208,12 @@ impl PartitionedConvolver {
             for s in 0..speakers {
                 let x_idx = feed_p * speakers + s;
                 let h_base = p * speakers * 2 + s * 2;
-                let xr = &self.feed_re[x_idx].0;
-                let xi = &self.feed_im[x_idx].0;
-                let hr0 = &self.ir.spec_re[h_base].0;
-                let hi0 = &self.ir.spec_im[h_base].0;
-                let hr1 = &self.ir.spec_re[h_base + 1].0;
-                let hi1 = &self.ir.spec_im[h_base + 1].0;
+                let xr = &self.feed_re[x_idx];
+                let xi = &self.feed_im[x_idx];
+                let hr0 = &self.ir.spec_re[h_base];
+                let hi0 = &self.ir.spec_im[h_base];
+                let hr1 = &self.ir.spec_re[h_base + 1];
+                let hi1 = &self.ir.spec_im[h_base + 1];
                 mac_2ears(xr, xi, hr0, hi0, hr1, hi1, yr0, yi0, yr1, yi1);
             }
         }
@@ -219,35 +224,39 @@ impl PartitionedConvolver {
             for k in 0..BINS {
                 self.freq_scratch[k] = Complex::new(sr[k], si[k]);
             }
-            let _ = c2r_1024_scaled(
+            c2r_1024_scaled(
                 &mut self.freq_scratch,
                 &mut self.ears[ear],
                 &mut self.c2r_scratch,
-            );
+            )?;
         }
 
         out_l[..BLOCK].copy_from_slice(&self.ears[0][BLOCK..SIZE]);
         out_r[..BLOCK].copy_from_slice(&self.ears[1][BLOCK..SIZE]);
+        Ok(())
     }
 }
 
+/// Takes [`AlignedSpectrum`] rather than bare arrays: the AVX2 kernel uses aligned loads, and
+/// a misaligned row would fault the process, which `catch_unwind` cannot stop.
 #[inline]
 #[allow(clippy::too_many_arguments)]
 fn mac_2ears(
-    xr: &[f32; PADDED_BINS],
-    xi: &[f32; PADDED_BINS],
-    hr0: &[f32; PADDED_BINS],
-    hi0: &[f32; PADDED_BINS],
-    hr1: &[f32; PADDED_BINS],
-    hi1: &[f32; PADDED_BINS],
-    yr0: &mut [f32; PADDED_BINS],
-    yi0: &mut [f32; PADDED_BINS],
-    yr1: &mut [f32; PADDED_BINS],
-    yi1: &mut [f32; PADDED_BINS],
+    AlignedSpectrum(xr): &AlignedSpectrum,
+    AlignedSpectrum(xi): &AlignedSpectrum,
+    AlignedSpectrum(hr0): &AlignedSpectrum,
+    AlignedSpectrum(hi0): &AlignedSpectrum,
+    AlignedSpectrum(hr1): &AlignedSpectrum,
+    AlignedSpectrum(hi1): &AlignedSpectrum,
+    AlignedSpectrum(yr0): &mut AlignedSpectrum,
+    AlignedSpectrum(yi0): &mut AlignedSpectrum,
+    AlignedSpectrum(yr1): &mut AlignedSpectrum,
+    AlignedSpectrum(yi1): &mut AlignedSpectrum,
 ) {
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     {
         if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma") {
+            // SAFETY: AVX2 and FMA were detected, and `AlignedSpectrum` rows are 32-byte aligned.
             unsafe {
                 mac_2ears_avx2_fma(xr, xi, hr0, hi0, hr1, hi1, yr0, yi0, yr1, yi1);
             }
@@ -256,6 +265,7 @@ fn mac_2ears(
     }
     #[cfg(target_arch = "aarch64")]
     {
+        // SAFETY: NEON is a baseline AArch64 feature; row lengths are fixed by the types.
         unsafe {
             mac_2ears_neon(xr, xi, hr0, hi0, hr1, hi1, yr0, yi0, yr1, yi1);
         }
@@ -288,6 +298,8 @@ fn mac_2ears_scalar(
     }
 }
 
+/// # Safety
+/// Requires AVX2 and FMA, and every row must be 32-byte aligned.
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[target_feature(enable = "avx2,fma")]
 #[allow(clippy::too_many_arguments)]
@@ -339,6 +351,8 @@ unsafe fn mac_2ears_avx2_fma(
     }
 }
 
+/// # Safety
+/// Requires NEON.
 #[cfg(target_arch = "aarch64")]
 #[allow(clippy::too_many_arguments)]
 unsafe fn mac_2ears_neon(
@@ -383,5 +397,41 @@ unsafe fn mac_2ears_neon(
         vst1q_f32(yi1.as_mut_ptr().add(k), acc_i1);
 
         k += 4;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn simd_mac_matches_scalar() {
+        let row = |seed: f32| {
+            let mut r = AlignedSpectrum::default();
+            for (k, v) in r.0[..BINS].iter_mut().enumerate() {
+                *v = (k as f32 * seed).sin();
+            }
+            r
+        };
+        let x = [row(0.11), row(0.23), row(0.37), row(0.41), row(0.53), row(0.67)];
+        let start = [row(0.71), row(0.83), row(0.97), row(1.03)];
+        let mut simd = start;
+        let mut scalar = start;
+        {
+            let [a, b, c, d] = &mut simd;
+            mac_2ears(&x[0], &x[1], &x[2], &x[3], &x[4], &x[5], a, b, c, d);
+        }
+        {
+            let [a, b, c, d] = &mut scalar;
+            mac_2ears_scalar(
+                &x[0].0, &x[1].0, &x[2].0, &x[3].0, &x[4].0, &x[5].0, &mut a.0, &mut b.0, &mut c.0,
+                &mut d.0,
+            );
+        }
+        for (out, want) in simd.iter().zip(&scalar) {
+            for k in 0..BINS {
+                assert!((out.0[k] - want.0[k]).abs() < 1e-5, "bin {k}: {} vs {}", out.0[k], want.0[k]);
+            }
+        }
     }
 }

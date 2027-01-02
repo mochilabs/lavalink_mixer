@@ -228,9 +228,9 @@ The Maven artifact ID is `mixer-plugin`; the local JAR basename follows
 the project name `lavalink_mixer`.
 
 CI build jobs use Java 17, run the Rust unit tests, and run
-`./gradlew build -PbuildNative=true`. Changes under `mixer-native/` also build all
-four native targets (`native.yml`); the two ARM runners run the Rust tests there,
-because the NEON kernels are compiled out on x86. Markdown-only changes are
+`./gradlew build -PbuildNative=true`. Changes under `mixer-native/` also build the
+Linux (x86-64, ARM64) and Windows (x86-64) libraries (`native.yml`); the ARM job
+runs the Rust tests there, because the NEON kernels are compiled out on x86. Markdown-only changes are
 excluded by the build workflow. Release workflows attach JARs to GitHub
 releases and publish the Maven artifact to GitHub Packages.
 

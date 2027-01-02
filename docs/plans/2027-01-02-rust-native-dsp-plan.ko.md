@@ -99,7 +99,7 @@ mixer-native/
 설계 초안의 `linux-x86_64`/`macos-arm64` 대신 실제 `native-loader:0.0.1`이 탐색하는 경로에 맞춰 `build/generated/resources/natives/`(CI: `.github/workflows/native.yml`)로 패키징했다.
 - `natives/linux-x86-64/libmixer_native.so` (`ubuntu-22.04`, `x86_64-unknown-linux-gnu`)
 - `natives/linux-aarch64/libmixer_native.so` (`ubuntu-22.04`, `aarch64-unknown-linux-gnu`)
-- `natives/darwin/libmixer_native.dylib` (`macos-14`, `aarch64-apple-darwin` + `x86_64-apple-darwin` `lipo` universal)
+- macOS 바이너리는 배포하지 않는다. macOS에서는 Kotlin/lavadsp로 폴백하며, 로컬 `-PbuildNative=true` 빌드는 가능하다.
 - `natives/win-x86-64/mixer_native.dll` (`windows-latest`, `x86_64-pc-windows-msvc`, `+crt-static`)
 
 ### 검증 및 실측 벤치마크 요약

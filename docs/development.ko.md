@@ -127,7 +127,7 @@ logging:
 ./gradlew timescaleBenchmark -PbuildNative=true
 ```
 
-CI는 Rust 단위 테스트와 `./gradlew build -PbuildNative=true`를 실행합니다. `mixer-native/`를 바꾸면 `native.yml`이 네 타겟도 빌드합니다. NEON 코드는 x86에서 컴파일되지 않으므로 그중 ARM 러너 두 곳에서 Rust 테스트를 함께 돌립니다.
+CI는 Rust 단위 테스트와 `./gradlew build -PbuildNative=true`를 실행합니다. `mixer-native/`를 바꾸면 `native.yml`이 리눅스(x86-64, ARM64)와 윈도우(x86-64) 라이브러리도 빌드합니다. NEON 코드는 x86에서 컴파일되지 않으므로 ARM 작업에서 Rust 테스트를 함께 돌립니다.
 
 ## 빌드 버전 및 API 스키마 관리
 

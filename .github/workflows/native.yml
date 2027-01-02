@@ -49,30 +49,6 @@ jobs:
           name: native-linux-aarch64
           path: dist/natives/
 
-  darwin-universal:
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: mixer-native
-      - run: cargo test --release --manifest-path mixer-native/Cargo.toml --features test-hooks
-      - run: |
-          cargo build --release --manifest-path mixer-native/Cargo.toml --target aarch64-apple-darwin
-          cargo build --release --manifest-path mixer-native/Cargo.toml --target x86_64-apple-darwin
-          mkdir -p dist/natives/darwin
-          lipo -create \
-            mixer-native/target/aarch64-apple-darwin/release/libmixer_native.dylib \
-            mixer-native/target/x86_64-apple-darwin/release/libmixer_native.dylib \
-            -output dist/natives/darwin/libmixer_native.dylib
-      - uses: actions/upload-artifact@v4
-        with:
-          name: native-darwin
-          path: dist/natives/
-
   win-x86-64:
     runs-on: windows-latest
     steps:

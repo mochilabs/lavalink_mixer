@@ -100,7 +100,6 @@ jobs:
           echo "$ENTRIES" | grep -qx 'natives/linux-x86-64/libmixer_native.so'
           if [ "$INCLUDE_NATIVES" = "true" ]; then
             echo "$ENTRIES" | grep -qx 'natives/linux-aarch64/libmixer_native.so'
-            echo "$ENTRIES" | grep -qx 'natives/darwin/libmixer_native.dylib'
             echo "$ENTRIES" | grep -qx 'natives/win-x86-64/mixer_native.dll'
           fi
 

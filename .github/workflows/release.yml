@@ -5,10 +5,15 @@ on:
     types: [published]
 
 jobs:
+  native:
+    uses: ./.github/workflows/native.yml
+
   build:
+    needs: native
     uses: ./.github/workflows/build.yml
     with:
       version: ${{ github.event.release.tag_name }}
+      include_natives: true
 
   release:
     needs: build

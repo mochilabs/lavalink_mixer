@@ -16,6 +16,11 @@ on:
         description: 'Release version (e.g. "1.2.3" without the leading v); defaults to the git tag or a snapshot'
         required: false
         type: string
+      include_natives:
+        description: 'Whether to package pre-uploaded native artifacts (from native.yml)'
+        required: false
+        type: boolean
+        default: false
 
 jobs:
   build:
@@ -35,16 +40,32 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Download native artifacts
+        if: inputs.include_natives
+        uses: actions/download-artifact@v4
+        with:
+          pattern: native-*
+          path: build/generated/resources/natives
+          merge-multiple: true
+
       - name: Build plugin
         env:
           RELEASE_VERSION: ${{ inputs.version }}
+          INCLUDE_NATIVES: ${{ inputs.include_natives }}
         run: |
           chmod +x gradlew
-          if [ -n "$RELEASE_VERSION" ]; then
-            ./gradlew build "-Pversion=${RELEASE_VERSION#v}"
-          else
-            ./gradlew build
+          NATIVE_ARGS=""
+          if [ "$INCLUDE_NATIVES" = "true" ]; then
+            NATIVE_ARGS="-PnativeResourcesDir=$PWD/build/generated/resources"
           fi
+          if [ -n "$RELEASE_VERSION" ]; then
+            ./gradlew build "-Pversion=${RELEASE_VERSION#v}" $NATIVE_ARGS
+          else
+            ./gradlew build $NATIVE_ARGS
+          fi
+
+      - name: Verify forced Kotlin fallback
+        run: ./gradlew test -Dmixer.native.enabled=false
 
       - name: Upload mixer jar
         uses: actions/upload-artifact@v4

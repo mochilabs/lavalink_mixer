@@ -21,7 +21,66 @@ object KeyDetector {
     private val major = doubleArrayOf(6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88)
     private val minor = doubleArrayOf(6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17)
 
-    fun analyze(frames: List<Array<FloatArray>>, maxSamples: Int = SOURCE_RATE * 60): KeyAnalysis {
+    fun analyze(frames: List<Array<FloatArray>>, maxSamples: Int = SOURCE_RATE * 60): KeyAnalysis =
+        analyze(frames, maxSamples, allowNative = true, packed = null)
+
+    internal fun analyze(
+        frames: List<Array<FloatArray>>,
+        maxSamples: Int = SOURCE_RATE * 60,
+        allowNative: Boolean,
+        packed: PackedPcm? = null,
+    ): KeyAnalysis {
+        if (allowNative && frames.isNotEmpty() && MixerNativeLoader.isAnalysisAvailable(true, true)) {
+            val capped = maxSamples.coerceIn(1, SOURCE_RATE * 60)
+            if (packed != null) {
+                analyzeNative(packed, capped)?.let { return it }
+            } else {
+                var nativeRes: KeyAnalysis? = null
+                NativeAnalysisBuffers.withPackedPcm(frames, maxFrames = capped, requireUniformChannels = true) { p ->
+                    nativeRes = analyzeNative(p, capped)
+                }
+                if (nativeRes != null) return nativeRes!!
+            }
+        }
+        return analyzeKotlin(frames, maxSamples)
+    }
+
+    private fun analyzeNative(packed: PackedPcm, maxSamples: Int): KeyAnalysis? {
+        val out = DoubleArray(NativeAnalysisBridge.KEY_OUT_LEN)
+        val rc = NativeAnalysisBridge.nativeDetectKey(
+            packed.buffer.bytes,
+            packed.channels,
+            packed.frames,
+            maxSamples,
+            out,
+        )
+        if (rc != NativeError.OK.code) {
+            MixerNativeLoader.warnThrottled(
+                "nativeDetectKey failed; falling back to Kotlin ({})",
+                NativeError.fromCode(rc).name,
+            )
+            return null
+        }
+        val estimate = decodeKeyEstimate(out[0].toInt(), out[1].toInt(), out[2].toInt(), out[3].toFloat())
+        return KeyAnalysis(0L, out[4].toLong(), estimate)
+    }
+
+    internal fun decodeKeyEstimate(status: Int, pitchClass: Int, mode: Int, confidence: Float): KeyEstimate =
+        when (status) {
+            0 -> KeyEstimate.Candidate(
+                pitchClass = pitchClass,
+                mode = if (mode == 1) KeyMode.MINOR else KeyMode.MAJOR,
+                confidence = confidence,
+            )
+            1 -> KeyEstimate.Unknown("empty_audio")
+            2 -> KeyEstimate.Unknown("short_window")
+            3 -> KeyEstimate.Unknown("silence")
+            4 -> KeyEstimate.Unknown("no_tonal_energy")
+            5 -> KeyEstimate.Unknown("ambiguous_chroma")
+            else -> KeyEstimate.Unknown("ambiguous_key")
+        }
+
+    private fun analyzeKotlin(frames: List<Array<FloatArray>>, maxSamples: Int): KeyAnalysis {
         val count = frames.sumOf { frame -> frame.minOfOrNull { it.size }?.toLong() ?: 0L }
             .coerceAtMost(maxSamples.coerceIn(1, SOURCE_RATE * 60).toLong()).toInt()
         val mono = FloatArray(count / 4)

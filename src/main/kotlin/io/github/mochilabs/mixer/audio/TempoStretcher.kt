@@ -20,9 +20,9 @@ class TempoStretcher(
     private val channels: Int,
     private val sampleRate: Int,
     initialSpeed: Double = 1.0,
-    private val timescaleFactory: (FloatPcmAudioFilter, Int, Int) -> FloatPcmAudioFilter = { ds, ch, sr ->
-        LinkedTimescaleFilter(ds, ch, sr)
-    },
+    private val nativeEnabled: Boolean = true,
+    private val nativeTimescaleEnabled: Boolean = true,
+    private val timescaleFactory: ((FloatPcmAudioFilter, Int, Int) -> FloatPcmAudioFilter)? = null,
 ) : FloatPcmAudioFilter {
 
     @Volatile
@@ -50,6 +50,25 @@ class TempoStretcher(
 
     private val nativeOutput = object : FloatPcmAudioFilter {
         override fun process(input: Array<FloatArray>, offset: Int, length: Int) {
+            if (length <= 0) return
+            val nativeFilter = delegate as? NativeTimescaleFilter
+            if (nativeFilter != null) {
+                val exactSourceMilli = nativeFilter.lastEmittedSourceMilliSamples
+                outputSourceSpeed = exactSourceMilli.toDouble() / (length * 1000.0)
+                try {
+                    if (downstream is SiphonFilter) {
+                        downstream.processExact(input, offset, length, exactSourceMilli)
+                    } else {
+                        downstream.process(input, offset, length)
+                    }
+                } catch (t: Throwable) {
+                    downstreamFailure = t
+                    throw t
+                }
+                emittedOutput += length
+                return
+            }
+
             var cursor = offset
             var remaining = length
             while (remaining > 0) {
@@ -124,6 +143,15 @@ class TempoStretcher(
         runCatching { delegate?.seekPerformed(0L, 0L) }
     }
 
+    private fun createDelegate(): FloatPcmAudioFilter {
+        timescaleFactory?.let { return it(nativeOutput, channels, sampleRate) }
+        if (MixerNativeLoader.isTimescaleAvailable(nativeEnabled, nativeTimescaleEnabled)) {
+            val nativeFilter = NativeTimescaleFilter.createOrNull(nativeOutput, channels, sampleRate)
+            if (nativeFilter != null) return nativeFilter
+        }
+        return LinkedTimescaleFilter(nativeOutput, channels, sampleRate)
+    }
+
     override fun process(input: Array<FloatArray>, offset: Int, length: Int) {
         if (length <= 0) return
         var cursor = offset
@@ -145,18 +173,20 @@ class TempoStretcher(
             try {
                 var current = delegate
                 if (current == null) {
-                    current = timescaleFactory(nativeOutput, channels, sampleRate)
+                    current = createDelegate()
                     delegate = current
                 }
                 if (appliedRate != targetSpeed) {
                     when (current) {
-                        is LinkedTimescaleFilter -> current.setSpeed(targetSpeed)
+                        is TimescaleControlFilter -> current.setSpeed(targetSpeed)
                         is TimescalePcmAudioFilter -> current.setSpeed(targetSpeed)
                     }
                     appliedRate = targetSpeed
                 }
                 val projectedOutput = count / targetSpeed
-                pendingRates.addLast(RateSpan(projectedOutput, targetSpeed))
+                if (current !is NativeTimescaleFilter) {
+                    pendingRates.addLast(RateSpan(projectedOutput, targetSpeed))
+                }
                 submittedOutput += projectedOutput
                 current.process(input, cursor, count)
             } catch (t: Throwable) {

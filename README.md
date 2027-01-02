@@ -321,7 +321,7 @@ The four queue-control operations below require `Idempotency-Key`.
 
 | Method | Path | Request | Result |
 | --- | --- | --- | --- |
-| `GET` | `/mixer/info` | None | Running version, protocol version, and incoming/outgoing position capabilities |
+| `GET` | `/mixer/info` | None | Running version, protocol version, incoming/outgoing position capabilities, and `mixer_native` status |
 | `GET` | `/mixer/state?guildId=...` | Query guild ID | State, settings, analysis, gains, BPM, key estimates, and transition diagnostics |
 | `POST` | `/mixer/analyze` | `{ guildId, encodedTrack }` | HTTP 202 with `accepted`; cache warmup does not arm or start playback |
 | `POST` | `/mixer/queue/arm` | `{ guildId, epoch, encodedTrack?, isEmpty?, preserveTransition?, startPositionMs?, outgoingEndPositionMs? }` | Accept next track or empty queue |

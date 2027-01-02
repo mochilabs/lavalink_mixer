@@ -3,6 +3,11 @@ package io.github.mochilabs.mixer
 import com.github.natanbc.lavadsp.natives.TimescaleConverter
 import com.sedmelluq.discord.lavaplayer.filter.FloatPcmAudioFilter
 
+/** Common speed-control contract implemented by native Rust and lavadsp timescale filters. */
+internal interface TimescaleControlFilter : FloatPcmAudioFilter {
+    fun setSpeed(speed: Double)
+}
+
 /**
  * Pitch-preserving tempo change through one multichannel SoundTouch instance.
  *
@@ -19,7 +24,7 @@ class LinkedTimescaleFilter(
     private val channels: Int,
     sampleRate: Int,
     private val converter: TimescaleConverter = TimescaleConverter(channels, sampleRate),
-) : FloatPcmAudioFilter {
+) : TimescaleControlFilter {
     init {
         require(channels >= 1)
     }
@@ -28,7 +33,7 @@ class LinkedTimescaleFilter(
     private val interleavedOut = FloatArray(BUFFER_FRAMES * channels)
     private val planar = Array(channels) { FloatArray(BUFFER_FRAMES) }
 
-    fun setSpeed(speed: Double) {
+    override fun setSpeed(speed: Double) {
         converter.setSpeed(speed)
     }
 

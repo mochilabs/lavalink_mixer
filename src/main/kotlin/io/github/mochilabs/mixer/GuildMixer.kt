@@ -37,14 +37,21 @@ class GuildMixer(
     private val analysisExecutor: Executor,
 ) {
     private val settings = MixerSettings(config)
-    private val deck = SubDeck(guildId, playerManager)
+    private val deck = SubDeck(guildId, playerManager, config.nativeEnabled, config.nativeTimescaleEnabled)
     private val lock = Any()
     /** One automix axis choice per track pair, reused across polls. Guarded by [lock]. */
     private val axisCache = AxisSelectionCache()
     /** Transition send effects; they outlive any one filter chain, so the mixer owns them. */
     val effectBus = TransitionEffectBus()
     /** Spatial audio stage; its room tail also outlives any one filter chain. */
-    val spatial = SpatialProcessor(settings.spatialEnabled, settings.spatialIntensity, config.defaultHrtf().engine, settings.spatialTone)
+    val spatial = SpatialProcessor(
+        settings.spatialEnabled,
+        settings.spatialIntensity,
+        config.defaultHrtf().engine,
+        settings.spatialTone,
+        nativeEnabled = config.nativeEnabled,
+        nativeSpatialEnabled = config.nativeSpatialEnabled,
+    )
     /** Name of the selected HRTF, `aura` for the built-in head model. */
     @Volatile var spatialHrtf: String = config.defaultHrtf().name
         private set
@@ -295,7 +302,7 @@ class GuildMixer(
 
         override fun applyAnalyzedNormGain(identifier: String) =
             this@GuildMixer.applyAnalyzedNormGain(identifier)
-    }, settings, playerManager, analysisExecutor)
+    }, settings, playerManager, analysisExecutor, config.nativeEnabled, config.nativeAnalysisEnabled)
     private val overlays: OverlayController = OverlayController(object : OverlayHost {
         override val guildId: Long get() = this@GuildMixer.guildId
         override val lock: Any get() = this@GuildMixer.lock
@@ -1428,6 +1435,7 @@ class GuildMixer(
         } catch (e: Exception) {
             log.warn("sub destroy failed on guild {}", guildId, e)
         }
+        spatial.close()
         analysis.destroy()
         TransitionMemory.global.clear(guildId)
         for (slot in parallels) {

@@ -44,7 +44,8 @@
 | 음량 정규화 | `NormalizationGainTest`, `NormalizationBaselineTest`, `NormalizationIntegrationTest` |
 | BPM, 비트 매칭, Adaptive Automix, DSP | `RealFftTest`, `BpmDetectorTest`, `BpmPrecisionTest`, `BpmGridTest`, `BpmIntegrationTest`, `BpmOctaveTest`, `DownbeatDetectorTest`, `PhraseDetectionTest`, `BeatMatchIntegrationTest`, `BeatMatchOutputTest`, `TempoStretcherTest`, `LinkedTimescaleFilterTest`, `TempoEnvelopeTest`, `AdaptiveRecoveryIntegrationTest`, `AdaptiveRuntimeTest`, `AdaptiveTransitionRaceTest`, `TransitionFeaturesTest`, `AdaptiveTransitionPlannerTest`, `AutomixBoundaryMatrixTest`, `TransitionRecipeTest`, `TransitionMemoryTest`, `BassSwapIntegrationTest`, `CrossoverLR4Test` |
 | 오토믹스 축·레시피·이펙트 | `AutomixRecipeBuilderTest`, `AutomixAxisSelectorTest`, `AutomixPlanningTest`, `Crossover3BandLR4Test`, `TransitionEffectsDspTest`, `TransitionEffectBusTest`, `MixerFilterAutomixTest`, `TransitionRecipeAutomixLookupTest` |
-| 공간음향 | `SpatialProcessorTest`, `FocusStageTest`, `HrirSpatialTest`, `MixerFilterTest` |
+| 공간음향 | `SpatialProcessorTest`, `FocusStageTest`, `HrirSpatialTest`, `SpatialParityTest`, `MixerFilterTest` |
+| 네이티브 라이브러리 및 수명 관리 | `NativeHandleTest`, `MixerNativeLoaderTest`, `SpatialParityTest`, `AnalysisParityTest`, `NativeTimescaleParityTest` |
 | simple 모드 출력의 비트 동일 유지 | `SimpleModeGoldenTest` (의도했을 때만 `GOLDEN_UPDATE=1 ./gradlew test --tests '*SimpleModeGoldenTest'`로 `src/test/resources/golden/simple-mode.txt` 갱신) |
 
 ### 테스트 작성 시 주의사항
@@ -83,6 +84,33 @@ logging:
 ## 공간음향 프리셋
 
 프리셋은 `FocusPreset`의 항목입니다. 추가할 때는 두 README에도 적습니다. `src/main/resources/mixer-hrtf/sides.wav`는 `tools/build_bundled_hrtf.py`가 파일 첫머리에 적힌 데이터셋으로 생성하며, 바꾸면 같은 폴더의 `NOTICE.txt`도 맞춥니다. 재배포가 허용된 데이터만 동봉합니다. `processResources`는 `.properties`만 필터링합니다. WAV까지 필터링하면 파일이 깨집니다. `tools/capture_hrtf.py`는 가상화 기능을 개인용으로 측정하는 도구입니다.
+
+## 네이티브 DSP (`mixer-native`)
+
+기본 `./gradlew build`는 Rust 없이도 동작하며 Kotlin/lavadsp 구현으로 폴백합니다. Rust `mixer-native` 라이브러리를 함께 빌드·패키징하려면 아래 Gradle 프로퍼티를 사용합니다.
+
+```bash
+./gradlew build -PbuildNative=true
+./gradlew test -PbuildNative=true -PnativeTestHooks=true
+./gradlew cargoTest
+```
+
+| 프로퍼티 / 플래그 | 설명 |
+| --- | --- |
+| `-PbuildNative=true` (또는 `MIXER_BUILD_NATIVE=true`) | `mixer-native` 릴리스 빌드 후 `natives/<platform>/` 레이아웃으로 복사 |
+| `-PnativeTarget=<rust-triple>` | Cargo 크로스 타겟 지정 (기본값: 호스트 플랫폼) |
+| `-PnativeResourcesDir=<dir>` | 사전 빌드된 `natives/` 상위 디렉터리 주입 (CI 패키징용, 기본값: `build/generated/resources`) |
+| `-PnativeTestHooks=true` | JNI 패닉/수명/경계 테스트용 Cargo `test-hooks` 활성화 (릴리스 빌드 금지) |
+| `-Dmixer.native.enabled=false` | 전체 네이티브 경로 비활성화 및 Kotlin/lavadsp 강제 폴백 |
+| `-Dmixer.native.{spatial,analysis,timescale}.enabled=false` | 개별 네이티브 모듈만 비활성화 |
+
+벤치마크 태스크(선택 실행, 네이티브 비교 시 `-PbuildNative=true` 지정):
+
+```bash
+./gradlew spatialBenchmark -PbuildNative=true
+./gradlew analysisBenchmark -PbuildNative=true
+./gradlew timescaleBenchmark -PbuildNative=true
+```
 
 ## 빌드 버전 및 API 스키마 관리
 

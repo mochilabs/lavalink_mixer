@@ -1,7 +1,7 @@
 # Rust 네이티브 DSP / 분석 포팅 계획
 
 작성일: 2027-01-02  
-상태: 계획 (구현 미착수)
+상태: 구현 완료 (Phase 0–3, Gate 3→Release PASS)
 
 ## 1. 목표 및 원칙
 
@@ -90,3 +90,24 @@ mixer-native/
 4. **CI 크로스 빌드**
    - GitHub Actions 매트릭스로 4개 타겟(`.so`/`.dylib`/`.dll`) 빌드 후 Gradle 리소스 디렉터리(`src/main/resources/natives/...`)에 패키징
    - 릴리스 JAR에는 Rust 없는 개발 환경에서도 `./gradlew build`가 깨지지 않도록 사전 빌드 아티팩트 포함 또는 opt-in Gradle 태스크로 분리
+
+---
+
+## 5. 구현 완료 요약 (실제 산출물 및 실측 결과)
+
+### 실제 패키징 경로 (`dev.arbjerg:native-loader:0.0.1` 규약)
+설계 초안의 `linux-x86_64`/`macos-arm64` 대신 실제 `native-loader:0.0.1`이 탐색하는 경로에 맞춰 `build/generated/resources/natives/`(CI: `.github/workflows/native.yml`)로 패키징했다.
+- `natives/linux-x86-64/libmixer_native.so` (`ubuntu-22.04`, `x86_64-unknown-linux-gnu`)
+- `natives/linux-aarch64/libmixer_native.so` (`ubuntu-22.04`, `aarch64-unknown-linux-gnu`)
+- `natives/darwin/libmixer_native.dylib` (`macos-14`, `aarch64-apple-darwin` + `x86_64-apple-darwin` `lipo` universal)
+- `natives/win-x86-64/mixer_native.dll` (`windows-latest`, `x86_64-pc-windows-msvc`, `+crt-static`)
+
+### 검증 및 실측 벤치마크 요약
+| 단계 | 수치 동치성 / 정확도 | 실측 성능 (x86_64, JDK 17) |
+| --- | --- | --- |
+| **Phase 0 (공통 인프라)** | `NativeHandle` 10k·동시성 UAF/double-free 0, JNI `test-hooks` 패닉/경계/정렬 차단, JAR SHA-256 일치, 강제 폴백(`-Dmixer.native.enabled=false`) 및 `SimpleModeGoldenTest` 통과 | `cargo test`: **16/16**, `./gradlew cleanTest build -PbuildNative=true`: **80 suites / 545 tests PASS** (1 skipped: `test-hooks` 전용) |
+| **Phase 1 (Spatial DSP)** | `SpatialParityTest`: 전 프리셋/`tone`/4·10·14ch HRIR/엣지 청크/전환 램프 RMS 오차 `< -80 dBFS`, 스펙트럼 피크 `< 0.05 dB` | `FocusStage(tone=true)` 1길드 `p50` `274 µs → 134 µs` (**2.04x**, 0 B), 100길드 `1.536 → 0.831 cores` (**1.85x**); `HrirStage(5ch,48p)` 1길드 `849 µs → 139 µs` (**6.12x**, 0 B), 100길드 `4.411 → 1.046 cores` (**4.22x**) |
+| **Phase 2 (Analysis)** | `AnalysisParityTest`: `<= 0.1 BPM`, `phaseMs <= 2ms`, `confidence <= 1e-4`, Key 100% 일치, LUFS `<= 0.05 LU` (8s provisional + 10분 스트림), `>32s` 버퍼 폴백 | `BPM 30s unified` `237.40 ms → 41.69 ms` (**5.69x**), `LoudnessMeter 10분` `455.13 ms → 221.28 ms` (**2.06x**), `Key 30s` `18.17 → 18.64 ms` (**0.97x**), `Features 30s` `23.02 → 22.21 ms` (**1.04x**) |
+| **Phase 3 (Timescale)** | 클릭 트랙 `0.88x..1.12x` + `TempoEnvelope`: L/R 스큐 **0 샘플**, 보고 `sourceMilliSamples` vs 실측 `< 1ms` (`< 48` 샘플), 피치 `<= ±0.5 Hz`, `maxJump < 0.05f`, 2단 폴백 통과 | `timescaleBenchmark` (960샘플): SoundTouch `p50=13.7 µs` (`0.07%` of 20ms, 0 B) vs Rust WSOLA `p50=107.1 µs` (`0.54%` of 20ms, 0 B, 5.33ms 홉 합동 NCC + 정확한 청크별 소스 커서 추적 포함) |
+
+> 참고: 실제 Discord 음성 연결 및 원격 4타겟 CI 매트릭스 실행은 로컬 단위/통합 검증 범위에 포함되지 않는다.

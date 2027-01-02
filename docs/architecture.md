@@ -660,6 +660,16 @@ Lavaplayer runs the filter chain only while a track plays, and `MixerFilter` is 
 
 Lavalink emits TrackStart and TrackEnd for the carrier and the plugin API cannot suppress them, so the carrier is made distinguishable instead: identifier `lavalink-mixer:idle-carrier`, URI `mixer://idle-carrier`, stream. `SilenceSourceManager` is registered so Lavalink can encode and decode it. Lavaplayer has no compare-and-stop, so a bot track started in the microseconds between the identity check and `stopTrack()` would be stopped.
 
+## Native DSP boundary (`mixer-native`)
+
+Compute-heavy block DSP and offline analysis optionally run in the single Rust crate `mixer-native/` (`cdylib` + `rlib`, `panic = "unwind"`), loaded once through `dev.arbjerg:native-loader:0.0.1` (`compileOnly` in production) from JAR resource paths `natives/linux-x86-64/libmixer_native.so`, `natives/linux-aarch64/libmixer_native.so`, `natives/darwin/libmixer_native.dylib` (universal), and `natives/win-x86-64/mixer_native.dll`.
+
+- **Lifecycle and safety**: `MixerNativeLoader` verifies `ABI_VERSION` and compiled feature bits (`spatial`, `analysis`, `timescale`), enforces `-Dmixer.native.*` kill switches and startup `MixerConfig` flags, and exposes status via `GET /mixer/info`. `NativeBridge` carries common ABI/error symbols; domain bridges (`NativeSpatialBridge`, `NativeAnalysisBridge`, `NativeTimescaleBridge`) own per-module JNI calls using non-`internal` `@JvmStatic external` methods and reusable `DirectFloatBuffer`s (zero-copy `GetDirectBufferAddress`, bounds and alignment checked in Rust). `NativeHandle` pairs an `AtomicLong` pointer with an `AtomicInteger` (`CLOSED` bit + `inFlight` refcount) to prevent both double-free and use-after-free without locking audio threads. All Rust entrypoints catch panics via `catch_unwind` and return negative `NativeError` codes.
+- **Accelerated domains and fallback**:
+  - **Spatial**: `NativeFocusStage` and `NativeHrirStage` implement `SpatialStage` behind `SpatialProcessor`, keeping the 150 ms ramp and safe deferred retirement queue in Kotlin; `GuildMixer.destroyWhen()` closes `spatial` after releasing `lock`. Runtime errors fall back to Kotlin `FocusStage`/`HrirStage`.
+  - **Analysis**: `NativeAnalysisBridge` accelerates `BpmDetector` (unified single-pass result), `KeyDetector`, `TransitionFeatureAnalyzer` (bounded `32s` stereo direct buffer pool), and streaming `LoudnessMeter` (`feed`/`finish`/`close` closed in `runSequentialSinglePass` `finally`). Oversized buffers or failures fall back to Kotlin.
+  - **Timescale**: `NativeTimescaleFilter` implements `TimescaleControlFilter` with multichannel SIMD WSOLA and exact per-chunk `sourceMilliSamples` routed to `SiphonFilter.processExact(...)` bypassing `pendingRates`. Initialization failure falls back to `LinkedTimescaleFilter` (SoundTouch), and mid-stream failure falls back to unstretched passthrough while preserving already queued `SiphonQueue` spans.
+
 ## Version and design references
 
 - `/mixer/info` returns the version resolved from the packaged plugin

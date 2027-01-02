@@ -55,7 +55,8 @@ Use these existing tests as starting points:
 | Loudness | `NormalizationGainTest`, `NormalizationBaselineTest`, `NormalizationIntegrationTest` |
 | BPM and beat matching | `RealFftTest`, `BpmDetectorTest`, `BpmPrecisionTest`, `BpmGridTest`, `BpmIntegrationTest`, `BpmOctaveTest`, `DownbeatDetectorTest`, `PhraseDetectionTest`, `BeatMatchIntegrationTest`, `BeatMatchOutputTest`, `TempoStretcherTest`, `LinkedTimescaleFilterTest`, `TempoEnvelopeTest`, `AdaptiveRecoveryIntegrationTest`, `AdaptiveRuntimeTest`, `AdaptiveTransitionRaceTest`, `TransitionFeaturesTest`, `AdaptiveTransitionPlannerTest`, `AutomixBoundaryMatrixTest`, `TransitionRecipeTest`, `TransitionMemoryTest`, `BassSwapIntegrationTest`, `CrossoverLR4Test` |
 | Automix axes, recipes, and effects | `AutomixRecipeBuilderTest`, `AutomixAxisSelectorTest`, `AutomixPlanningTest`, `Crossover3BandLR4Test`, `TransitionEffectsDspTest`, `TransitionEffectBusTest`, `MixerFilterAutomixTest`, `TransitionRecipeAutomixLookupTest` |
-| Spatial audio | `SpatialProcessorTest`, `FocusStageTest`, `HrirSpatialTest`, `MixerFilterTest` |
+| Spatial audio | `SpatialProcessorTest`, `FocusStageTest`, `HrirSpatialTest`, `SpatialParityTest`, `MixerFilterTest` |
+| Native library & lifecycle | `NativeHandleTest`, `MixerNativeLoaderTest`, `SpatialParityTest`, `AnalysisParityTest`, `NativeTimescaleParityTest` |
 | Simple-mode output stays bit-identical | `SimpleModeGoldenTest` (refresh `src/test/resources/golden/simple-mode.txt` only on purpose: `GOLDEN_UPDATE=1 ./gradlew test --tests '*SimpleModeGoldenTest'`) |
 
 Integration tests generate local WAV files and exercise Lavaplayer players.
@@ -169,6 +170,33 @@ The presets are entries of `FocusPreset`; add one there and to both READMEs.
 redistribution. `processResources` filters only `.properties` files, because
 filtering would corrupt the WAV. `tools/capture_hrtf.py` measures a virtualizer
 for personal use.
+
+## Native DSP (`mixer-native`)
+
+Default `./gradlew build` works without Rust installed and falls back to the Kotlin/lavadsp implementations. Opt in to building and bundling the Rust `mixer-native` library with Gradle properties:
+
+```bash
+./gradlew build -PbuildNative=true
+./gradlew test -PbuildNative=true -PnativeTestHooks=true
+./gradlew cargoTest
+```
+
+| Property / Flag | Purpose |
+| --- | --- |
+| `-PbuildNative=true` (or `MIXER_BUILD_NATIVE=true`) | Runs `cargo build --release` for `mixer-native` and copies the output into `natives/<platform>/` |
+| `-PnativeTarget=<rust-triple>` | Overrides the Cargo target triple (default: host platform) |
+| `-PnativeResourcesDir=<dir>` | Uses a prebuilt `natives/` root directory (used by CI artifact packaging; default: `build/generated/resources`) |
+| `-PnativeTestHooks=true` | Enables Cargo feature `test-hooks` for JNI panic/lifecycle/bounds tests (never for releases) |
+| `-Dmixer.native.enabled=false` | Disables all native DSP paths and forces Kotlin/lavadsp fallback |
+| `-Dmixer.native.{spatial,analysis,timescale}.enabled=false` | Disables an individual native DSP module |
+
+Benchmark tasks (opt-in, run with `-PbuildNative=true` to compare native against Kotlin/lavadsp):
+
+```bash
+./gradlew spatialBenchmark -PbuildNative=true
+./gradlew analysisBenchmark -PbuildNative=true
+./gradlew timescaleBenchmark -PbuildNative=true
+```
 
 ## Maintain build and API metadata
 

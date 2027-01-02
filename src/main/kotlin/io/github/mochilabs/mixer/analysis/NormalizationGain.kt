@@ -137,11 +137,40 @@ class KWeightingFilter {
  */
 class LoudnessMeter(
     private val sampleRate: Int = 48000,
-) {
+    allowNative: Boolean = true,
+) : AutoCloseable {
     // 400ms block size = 48000 * 0.4 = 19200 samples
     private val blockSamples = (sampleRate * 0.400).toInt()
     // 75% overlap = 100ms hop = 4800 samples
     private val hopSamples = (sampleRate * 0.100).toInt()
+
+    private val nativeHandle: NativeHandle?
+    private val nativeCleanable: java.lang.ref.Cleaner.Cleanable?
+    private val nativeBuf: DirectFloatBuffer?
+    private val nativeOut: FloatArray?
+    @Volatile
+    private var nativeFailed = false
+
+    private class CleanAction(private val handle: NativeHandle) : Runnable {
+        override fun run() = handle.close()
+    }
+
+    init {
+        var handle: NativeHandle? = null
+        if (allowNative && sampleRate > 0 && MixerNativeLoader.isAnalysisAvailable(true, true)) {
+            val ptr = NativeAnalysisBridge.nativeLoudnessCreate(sampleRate)
+            if (ptr != 0L) {
+                handle = NativeHandle(ptr) { NativeAnalysisBridge.nativeLoudnessDestroy(it) }
+            } else {
+                val err = NativeError.fromCode(NativeBridge.nativeLastError())
+                MixerNativeLoader.warnThrottled("nativeLoudnessCreate failed; using Kotlin fallback ({})", err.name)
+            }
+        }
+        nativeHandle = handle
+        nativeCleanable = handle?.let { CLEANER.register(this, CleanAction(it)) }
+        nativeBuf = if (handle != null) DirectFloatBuffer(MAX_NATIVE_CHUNK * 2) else null
+        nativeOut = if (handle != null) FloatArray(1) else null
+    }
 
     private val filters = Array(2) { KWeightingFilter() }
 
@@ -156,6 +185,38 @@ class LoudnessMeter(
     private val blockPowers = mutableListOf<Double>()
 
     fun feed(frames: Array<FloatArray>, offset: Int, length: Int) {
+        if (length <= 0 || frames.isEmpty()) return
+        val handle = nativeHandle
+        if (handle != null) {
+            if (nativeFailed) return
+            val buf = nativeBuf!!
+            val ch = minOf(frames.size, 2)
+            var done = 0
+            while (done < length) {
+                val chunk = minOf(MAX_NATIVE_CHUNK, length - done)
+                val floats = buf.floats
+                floats.clear()
+                floats.put(frames[0], offset + done, chunk)
+                if (ch == 2) {
+                    floats.put(frames[1], offset + done, chunk)
+                }
+                buf.bytes.clear()
+                val rc = handle.withHandle(NativeError.INVALID_HANDLE.code) { ptr ->
+                    NativeAnalysisBridge.nativeLoudnessFeed(ptr, buf.bytes, ch, chunk)
+                }
+                if (rc != NativeError.OK.code) {
+                    nativeFailed = true
+                    MixerNativeLoader.warnThrottled(
+                        "nativeLoudnessFeed failed mid-stream; aborting loudness result ({})",
+                        NativeError.fromCode(rc).name,
+                    )
+                    return
+                }
+                done += chunk
+            }
+            return
+        }
+
         val channels = minOf(frames.size, 2)
         for (i in offset until offset + length) {
             for (c in 0 until channels) {
@@ -201,11 +262,35 @@ class LoudnessMeter(
         blockPowers.add(totalChannelPower)
     }
 
+    /** Returns integrated LUFS, or `null` if a native error aborted streaming mid-track. */
+    fun finishOrNull(): Float? {
+        val handle = nativeHandle
+        if (handle != null) {
+            if (nativeFailed) return null
+            val out = nativeOut!!
+            val rc = handle.withHandle(NativeError.INVALID_HANDLE.code) { ptr ->
+                NativeAnalysisBridge.nativeLoudnessFinish(ptr, out)
+            }
+            if (rc != NativeError.OK.code) {
+                nativeFailed = true
+                MixerNativeLoader.warnThrottled(
+                    "nativeLoudnessFinish failed; aborting loudness result ({})",
+                    NativeError.fromCode(rc).name,
+                )
+                return null
+            }
+            return out[0]
+        }
+        return finishKotlin()
+    }
+
     /**
      * Completes analysis and computes the EBU R128 integrated loudness (in LUFS/LKFS).
      * If the audio was shorter than a single 400ms block, calculates ungated power from available samples.
      */
-    fun finish(): Float {
+    fun finish(): Float = finishOrNull() ?: -70.0f
+
+    private fun finishKotlin(): Float {
         // If not enough samples for even one 100ms hop, calculate whatever is in the ring
         if (blockPowers.isEmpty()) {
             if (samplesInRing == 0) return -70.0f
@@ -244,11 +329,31 @@ class LoudnessMeter(
     }
 
     fun reset() {
+        val handle = nativeHandle
+        if (handle != null) {
+            if (nativeFailed) return
+            val rc = handle.withHandle(NativeError.INVALID_HANDLE.code) { ptr ->
+                NativeAnalysisBridge.nativeLoudnessReset(ptr)
+            }
+            if (rc != NativeError.OK.code) {
+                nativeFailed = true
+            }
+            return
+        }
         filters.forEach { it.reset() }
         for (c in 0 until 2) ringBuffer[c].fill(0.0)
         ringPos = 0
         samplesInRing = 0
         hopCounter = 0
         blockPowers.clear()
+    }
+
+    override fun close() {
+        nativeCleanable?.clean()
+    }
+
+    private companion object {
+        private val CLEANER: java.lang.ref.Cleaner = java.lang.ref.Cleaner.create()
+        private const val MAX_NATIVE_CHUNK = 1920
     }
 }

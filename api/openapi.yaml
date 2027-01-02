@@ -672,6 +672,18 @@ paths:
                   incomingStartPositionSupported: { type: boolean, const: true }
                   outgoingEndPositionSupported: { type: boolean, const: true }
                   keyDetectionSupported: { type: boolean, const: true }
+                  nativeLoaded:
+                    type: boolean
+                    description: True when the optional Rust mixer_native library is loaded and active on this node.
+                  nativeAbiVersion:
+                    type: [integer, 'null']
+                    description: Loaded mixer_native ABI version, or null when not loaded.
+                  nativeFeatures:
+                    type: integer
+                    description: Bitmask of compiled mixer_native features (1=spatial, 2=analysis, 4=timescale).
+                  nativeFallbackReason:
+                    type: [string, 'null']
+                    description: Reason Kotlin fallback is active when nativeLoaded is false.
                   version:
                     type: string
                     description: Resolved from the packaged plugin descriptor (Gradle build version), matching the running JAR.

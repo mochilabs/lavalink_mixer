@@ -85,4 +85,11 @@ class MixerConfig {
 
     /** Upper bound on simultaneous parallel (`mode=parallel`) TTS overlays per guild. */
     var maxParallelOverlays: Int = 4
+
+    /** Master switch for loading the optional Rust `mixer_native` library at startup. */
+    var nativeEnabled: Boolean = true
+    /** Phase-gated opt-in flags; each flips to `true` only after its parity gate passes. */
+    var nativeSpatialEnabled: Boolean = true
+    var nativeAnalysisEnabled: Boolean = true
+    var nativeTimescaleEnabled: Boolean = true
 }

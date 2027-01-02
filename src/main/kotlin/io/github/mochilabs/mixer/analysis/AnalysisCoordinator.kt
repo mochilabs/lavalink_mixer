@@ -33,8 +33,15 @@ internal class AnalysisCoordinator(
     private val settings: MixerSettings,
     playerManager: AudioPlayerManager,
     private val analysisExecutor: Executor,
+    nativeEnabled: Boolean = true,
+    nativeAnalysisEnabled: Boolean = true,
 ) {
-    private val service = TrackAnalysisService(playerManager, host.guildId)
+    private val service = TrackAnalysisService(
+        playerManager,
+        host.guildId,
+        nativeEnabled = nativeEnabled,
+        nativeAnalysisEnabled = nativeAnalysisEnabled,
+    )
     private val state = AnalysisState()
 
     private data class DeferredWarmup(

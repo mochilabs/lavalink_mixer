@@ -29,6 +29,19 @@ class HrirSet internal constructor(internal val responses: Array<FloatArray>, kn
     /** Makes the rendered music as loud as the input; files differ widely in level. */
     internal val gain: Float
 
+    @Volatile private var nativeRef: NativeHrirDataRef? = null
+    private val nativeRefLock = Any()
+
+    internal fun nativeRefOrNull(): NativeHrirDataRef? {
+        nativeRef?.let { return it }
+        synchronized(nativeRefLock) {
+            nativeRef?.let { return it }
+            val created = NativeHrirDataRef.create(responses, speakers, gain) ?: return null
+            nativeRef = created
+            return created
+        }
+    }
+
     init {
         val fft = PairFft(PartitionedConvolver.SIZE)
         val a = FloatArray(PartitionedConvolver.SIZE)

@@ -97,8 +97,12 @@ internal class AnalysisState {
 internal class TrackAnalysisService(
     private val playerManager: AudioPlayerManager,
     private val guildId: Long,
+    private val nativeEnabled: Boolean = true,
+    private val nativeAnalysisEnabled: Boolean = true,
 ) {
     private val playerLock = Any()
+
+    private fun allowNative(): Boolean = MixerNativeLoader.isAnalysisAvailable(nativeEnabled, nativeAnalysisEnabled)
 
     private data class HeadEval(
         val bpm: BpmDetector.BpmResult?,
@@ -112,14 +116,47 @@ internal class TrackAnalysisService(
         settings: TrackAnalysisSettings,
         existingKey: KeyAnalysis?,
     ): HeadEval {
+        if (analysisBroken) return HeadEval(null, null, null, existingKey)
         val bpmFrames = sliceFrames(headFrames, 0L, msToSamplesLong(settings.bpmScanMs))
         if (bpmFrames.isEmpty()) return HeadEval(null, null, null, existingKey)
-        val key = if (existingKey == null && settings.key && settings.keyScanMs <= settings.bpmScanMs) {
-            KeyDetector.analyze(bpmFrames, msToSamples(settings.keyScanMs))
+        val useNative = allowNative()
+        val needKey = existingKey == null && settings.key && settings.keyScanMs <= settings.bpmScanMs
+        if (useNative) {
+            var eval: HeadEval? = null
+            NativeAnalysisBuffers.withPackedPcm(bpmFrames, requireUniformChannels = true) { packed ->
+                if (analysisBroken) {
+                    eval = HeadEval(null, null, null, existingKey)
+                    return@withPackedPcm
+                }
+                val key = if (needKey) {
+                    KeyDetector.analyze(bpmFrames, msToSamples(settings.keyScanMs), allowNative = true, packed = packed)
+                } else existingKey
+                if (analysisBroken) {
+                    eval = HeadEval(null, null, null, key)
+                    return@withPackedPcm
+                }
+                val unified = BpmDetector.analyzeUnified(bpmFrames, sampleRate = SAMPLE_RATE, windowStartMs = 0L, allowNative = true, packed = packed)
+                val bpm = unified?.bpm
+                var grid = unified?.grid
+                if (analysisBroken) {
+                    eval = HeadEval(bpm, grid, null, key)
+                    return@withPackedPcm
+                }
+                val features = TransitionFeatureAnalyzer.analyze(bpmFrames, grid = grid, allowNative = true, packed = packed)
+                grid = mergePhraseConfidence(grid, features)
+                eval = HeadEval(bpm, grid, features, key)
+            }
+            eval?.let { return it }
+        }
+        val key = if (needKey) {
+            KeyDetector.analyze(bpmFrames, msToSamples(settings.keyScanMs), allowNative = false)
         } else existingKey
-        val bpm = BpmDetector.analyze(bpmFrames, sampleRate = SAMPLE_RATE)
-        var grid = BpmDetector.analyzeExtendedGrid(bpmFrames, sampleRate = SAMPLE_RATE, windowStartMs = 0L)
-        val features = TransitionFeatureAnalyzer.analyze(bpmFrames, grid = grid)
+        if (analysisBroken) return HeadEval(null, null, null, key)
+        val unified = BpmDetector.analyzeUnified(bpmFrames, sampleRate = SAMPLE_RATE, windowStartMs = 0L, allowNative = useNative)
+        val bpm = unified?.bpm
+        var grid = unified?.grid
+        if (analysisBroken) return HeadEval(bpm, grid, null, key)
+        val features = TransitionFeatureAnalyzer.analyze(bpmFrames, grid = grid, allowNative = useNative)
         grid = mergePhraseConfidence(grid, features)
         return HeadEval(bpm, grid, features, key)
     }
@@ -210,13 +247,14 @@ internal class TrackAnalysisService(
      * or the window still has no usable pulse.
      */
     private fun measureNear(frames: List<Array<FloatArray>>, windowStartMs: Long, reference: ExtendedBeatGrid): ExtendedBeatGrid? {
-        if (frames.isEmpty()) return null
+        if (frames.isEmpty() || analysisBroken) return null
         return BpmDetector.analyzeExtendedGrid(
             frames,
             sampleRate = SAMPLE_RATE,
             minBpm = reference.bpm * (1f - MISSING_END_BPM_BAND),
             maxBpm = reference.bpm * (1f + MISSING_END_BPM_BAND),
             windowStartMs = windowStartMs,
+            allowNative = allowNative(),
         )
     }
 
@@ -236,7 +274,7 @@ internal class TrackAnalysisService(
         val remeasured = measureNear(frames, windowStartMs, reference)
         val grid = remeasured ?: projectTempoOnly(reference, windowStartMs)
         if (frames.isEmpty()) return grid to null
-        val features = TransitionFeatureAnalyzer.analyze(frames, windowStartMs, grid)
+        val features = TransitionFeatureAnalyzer.analyze(frames, windowStartMs, grid, allowNative = allowNative())
         if (remeasured != null) return mergePhraseConfidence(grid, features)!! to features
         return grid to features.copy(phraseConfidence = 0f, phraseBoundaryMs = -1L)
     }
@@ -313,8 +351,8 @@ internal class TrackAnalysisService(
             // Collect +2000ms buffer to compensate for decoder seek imprecision and ensure full scan window
             val collected = collectFrom(track, factory, tailStartMs, msToSamples(bpmScanMs + 2000))
             if (collected.isEmpty()) null else {
-                var grid = BpmDetector.analyzeExtendedGrid(collected, sampleRate = SAMPLE_RATE, windowStartMs = tailStartMs)
-                val features = guardFeatureWindow(TransitionFeatureAnalyzer.analyze(collected, tailStartMs, grid), contentEndMs)
+                var grid = BpmDetector.analyzeExtendedGrid(collected, sampleRate = SAMPLE_RATE, windowStartMs = tailStartMs, allowNative = allowNative())
+                val features = guardFeatureWindow(TransitionFeatureAnalyzer.analyze(collected, tailStartMs, grid, allowNative = allowNative()), contentEndMs)
                 grid = mergePhraseConfidence(grid, features)
                 TailAnalysis(grid, features)
             }
@@ -413,6 +451,7 @@ internal class TrackAnalysisService(
     ): TrackAnalysisResult {
         val tap = SiphonQueue(maxFrames = 512)
         factory.addTap(tap)
+        var meter: LoudnessMeter? = null
         try {
             val clone = startScanTrack(sub, track)
             val needTail = seekable && hasFiniteDuration && (settings.silence || settings.bpm)
@@ -438,7 +477,7 @@ internal class TrackAnalysisService(
                     msToSamples(settings.silenceMinSoundMs),
                 )
             } else null
-            val meter = if (settings.normalization) LoudnessMeter() else null
+            meter = if (settings.normalization) LoudnessMeter(allowNative = allowNative()) else null
             val estimateAfterSamples = PROVISIONAL_LOUDNESS_MS * SAMPLE_RATE / 1000
             var provisionalSent = onLoudnessEstimate == null
 
@@ -542,8 +581,8 @@ internal class TrackAnalysisService(
 
                     if (meter != null && !provisionalSent && fedSamples >= estimateAfterSamples) {
                         provisionalSent = true
-                        val provisional = meter.finish()
-                        if (provisional > -70f) onLoudnessEstimate?.invoke(provisional)
+                        val provisional = meter.finishOrNull()
+                        if (provisional != null && provisional > -70f) onLoudnessEstimate?.invoke(provisional)
                     }
                 }
             }
@@ -551,7 +590,7 @@ internal class TrackAnalysisService(
             var eofReached = readToEof &&
                 !analysisBroken &&
                 (finishedScanTrack === clone || (sub.playingTrack !== clone && tap.pendingFrames == 0))
-            val loudness = meter?.finish()
+            val loudness = meter?.finishOrNull()
 
             // If normalization stopped by timeout mid-way through a >10m track, jump to tail once
             // inside the same open playback session so silence & tail BPM still complete.
@@ -656,6 +695,7 @@ internal class TrackAnalysisService(
                 tailFrames = tailBpmFrames,
             )
         } finally {
+            meter?.close()
             factory.removeTap(tap)
         }
     }
@@ -988,8 +1028,9 @@ internal class TrackAnalysisService(
         var bpmTail: ExtendedBeatGrid? = null
         var featuresTail: TransitionFeatures? = null
         var key = precomputedKey
+        val useNative = allowNative()
 
-        if (settings.bpm) {
+        if (settings.bpm && !analysisBroken) {
             val bpmHeadFrames = sliceFrames(headFrames, 0L, msToSamplesLong(settings.bpmScanMs))
             if (bpmHead == null && featuresHead == null && bpmHeadFrames.isNotEmpty()) {
                 val eval = evaluateHeadBpm(bpmHeadFrames, settings, key)
@@ -1000,8 +1041,8 @@ internal class TrackAnalysisService(
             }
             val headBeforeRetry = bpmHead
             val weakHead = headBeforeRetry == null || headBeforeRetry.bpmConfidence < settings.bpmMinConfidence
-            if (weakHead && retryStartMs >= 0L && retryFrames.isNotEmpty()) {
-                val retryGrid = BpmDetector.analyzeExtendedGrid(retryFrames, sampleRate = SAMPLE_RATE, windowStartMs = retryStartMs)
+            if (!analysisBroken && weakHead && retryStartMs >= 0L && retryFrames.isNotEmpty()) {
+                val retryGrid = BpmDetector.analyzeExtendedGrid(retryFrames, sampleRate = SAMPLE_RATE, windowStartMs = retryStartMs, allowNative = useNative)
                 if (retryGrid != null && retryGrid.periodMs.isFinite() && retryGrid.periodMs > 0 &&
                     (headBeforeRetry == null || retryGrid.bpmConfidence > headBeforeRetry.bpmConfidence)
                 ) {
@@ -1019,19 +1060,19 @@ internal class TrackAnalysisService(
                     if (headBpm == null || headBpm.confidence < bpmHead.bpmConfidence) {
                         bpm = BpmDetector.BpmResult(bpmHead.bpm, headPhaseMs, bpmHead.bpmConfidence)
                     }
-                    if (featuresHead != null && bpmHeadFrames.isNotEmpty()) {
-                        featuresHead = TransitionFeatureAnalyzer.analyze(bpmHeadFrames, grid = bpmHead)
+                    if (!analysisBroken && featuresHead != null && bpmHeadFrames.isNotEmpty()) {
+                        featuresHead = TransitionFeatureAnalyzer.analyze(bpmHeadFrames, grid = bpmHead, allowNative = useNative)
                         bpmHead = mergePhraseConfidence(bpmHead, featuresHead)
                     }
                 }
             }
-            if (seekable && hasFiniteDuration) {
+            if (!analysisBroken && seekable && hasFiniteDuration) {
                 if (tailStartMs == 0L) {
                     bpmTail = bpmHead
                     featuresTail = featuresHead
                 } else if (tailFrames.isNotEmpty()) {
-                    bpmTail = BpmDetector.analyzeExtendedGrid(tailFrames, sampleRate = SAMPLE_RATE, windowStartMs = tailStartMs)
-                    featuresTail = TransitionFeatureAnalyzer.analyze(tailFrames, tailStartMs, bpmTail)
+                    bpmTail = BpmDetector.analyzeExtendedGrid(tailFrames, sampleRate = SAMPLE_RATE, windowStartMs = tailStartMs, allowNative = useNative)
+                    featuresTail = if (analysisBroken) null else TransitionFeatureAnalyzer.analyze(tailFrames, tailStartMs, bpmTail, allowNative = useNative)
                     bpmTail = mergePhraseConfidence(bpmTail, featuresTail)
                 }
             }
@@ -1067,8 +1108,8 @@ internal class TrackAnalysisService(
                 if (features != null) featuresTail = features
             }
         }
-        if (settings.key && key == null && headFrames.isNotEmpty()) {
-            key = KeyDetector.analyze(headFrames, msToSamples(settings.keyScanMs))
+        if (!analysisBroken && settings.key && key == null && headFrames.isNotEmpty()) {
+            key = KeyDetector.analyze(headFrames, msToSamples(settings.keyScanMs), allowNative = useNative)
         }
         val expectedDuration = if (eofReached && effectiveDurationMs > 0L) effectiveDurationMs else duration
         val keyIncomplete = key != null && expectedDuration > 0 &&

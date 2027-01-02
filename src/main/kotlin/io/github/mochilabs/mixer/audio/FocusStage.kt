@@ -322,14 +322,14 @@ internal class FocusStage(private val preset: FocusPreset, private val tone: Boo
         }
 
         /** From ±110° to both ears, with the tone of the direction evened out. */
-        private val SIDES: HrirSet by lazy {
+        internal val SIDES: HrirSet by lazy {
             HrirSet.raw(checkNotNull(FocusStage::class.java.getResourceAsStream("/mixer-hrtf/sides.wav")) { "missing resource" }.use { it.readBytes() })
         }
 
         private val makeups = java.util.concurrent.ConcurrentHashMap<Pair<FocusPreset, Boolean>, Float>()
 
         /** Gain that brings a preset's output to the loudness of its input. Measured once, off the audio thread. */
-        private fun makeupFor(preset: FocusPreset, tone: Boolean): Float = makeups.computeIfAbsent(preset to tone) {
+        internal fun makeupFor(preset: FocusPreset, tone: Boolean): Float = makeups.computeIfAbsent(preset to tone) {
             // A quiet probe, so the limiter stays out of the measurement; the lift is taken back out.
             val stage = FocusStage(preset, tone, 1f)
             val rnd = java.util.Random(1L)

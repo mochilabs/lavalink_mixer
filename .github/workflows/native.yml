@@ -1,0 +1,81 @@
+name: Native Build Matrix
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+jobs:
+  linux-x86-64:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+      - run: cargo build --release --manifest-path mixer-native/Cargo.toml --target x86_64-unknown-linux-gnu
+      - run: |
+          mkdir -p dist/natives/linux-x86-64
+          cp mixer-native/target/x86_64-unknown-linux-gnu/release/libmixer_native.so dist/natives/linux-x86-64/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-linux-x86-64
+          path: dist/natives/
+
+  linux-aarch64:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install aarch64 cross-linker
+        run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-gnu
+      - env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+        run: cargo build --release --manifest-path mixer-native/Cargo.toml --target aarch64-unknown-linux-gnu
+      - run: |
+          mkdir -p dist/natives/linux-aarch64
+          cp mixer-native/target/aarch64-unknown-linux-gnu/release/libmixer_native.so dist/natives/linux-aarch64/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-linux-aarch64
+          path: dist/natives/
+
+  darwin-universal:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - run: |
+          cargo build --release --manifest-path mixer-native/Cargo.toml --target aarch64-apple-darwin
+          cargo build --release --manifest-path mixer-native/Cargo.toml --target x86_64-apple-darwin
+          mkdir -p dist/natives/darwin
+          lipo -create \
+            mixer-native/target/aarch64-apple-darwin/release/libmixer_native.dylib \
+            mixer-native/target/x86_64-apple-darwin/release/libmixer_native.dylib \
+            -output dist/natives/darwin/libmixer_native.dylib
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-darwin
+          path: dist/natives/
+
+  win-x86-64:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - env:
+          RUSTFLAGS: "-C target-feature=+crt-static"
+        run: cargo build --release --manifest-path mixer-native/Cargo.toml --target x86_64-pc-windows-msvc
+      - shell: bash
+        run: |
+          mkdir -p dist/natives/win-x86-64
+          cp mixer-native/target/x86_64-pc-windows-msvc/release/mixer_native.dll dist/natives/win-x86-64/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-win-x86-64
+          path: dist/natives/

@@ -198,7 +198,7 @@ sequenceDiagram
 	Mixer-->>Bot: overlapEnd
 ```
 
-일반 프리페치 구간은 `crossfadeMs + 7000` ms입니다. 오토믹스 모드에서는 `crossfadeMs + min(2 * bpmScanMs + 7000, 120000)` ms입니다. 기본 5초 페이드·30초 BPM 스캔에서는 72000 ms 남았을 때 요청할 수 있습니다. 짧은 곡에는 500 ms 안정화 지연이 있으며 리셋 유예가 발송을 더 늦출 수 있습니다.
+일반 프리페치 구간은 `crossfadeMs + 7000` ms입니다. 오토믹스 모드에서는 `crossfadeMs + automixPrefetchLeadMs`(기본 `20000` ms)입니다. 기본 5초 페이드에서는 종료 25초 전에 요청합니다. 전체 곡 길이가 이 구간보다 짧은 곡은 시작 직후 요청하지 않고 `min(15000, duration / 3, duration - crossfadeMs - 2000)` ms 경과 후 요청하며(0~499ms에서 발사될 만큼 짧은 경우 500 ms 안정화 지연 적용), 리셋 유예가 발송을 더 늦출 수 있습니다.
 
 JIT 판단에는 알려진 곡 길이가 필요합니다. 길이를 모르는 라이브 스트림에서는 일반 곡처럼 종료 전 이벤트를 기대하지 않습니다. 봇이 다음 항목을 미리 알면 이벤트 없이 장전할 수 있지만, 장전 자체가 현재 스트림을 즉시 끝내지는 않습니다. 실제 끝·무음 감지나 사용자 오버라이드에 따라 전환합니다.
 
@@ -409,6 +409,20 @@ Content-Type: application/json
 HTTP 202 응답의 `id`, `position`, `queueLength`는 접수 결과입니다. 실제 시작은 `announceStart`로 확인합니다. 병렬 이벤트의 `announcementId`를 보관해 개별 표시를 갱신합니다. 순차 `announceEnd`에는 이 ID가 없을 수 있습니다.
 
 `POST /mixer/announce/cancel`은 활성 순차 공지만 중단하며, `DELETE /mixer/announce/queue?guildId=...`는 기다리는 공지만 비웁니다. 병렬 공지까지 모두 취소하는 API로 해석하지 않습니다. 공지 접수에는 큐 제어용 멱등성 키 판정이 없으므로 응답 유실 시 무조건 재접수하면 중복 공지가 생길 수 있습니다.
+
+### 유휴 플레이어 공지 캐리어(`lavalink-mixer:idle-carrier`) 처리
+
+메인 플레이어에 재생 중인 곡이 없을 때 공지를 믹스하려면 필터 체인이 돌아야 하므로, 플러그인이 내부 무음 캐리어 트랙을 재생합니다.
+
+- `identifier`: `lavalink-mixer:idle-carrier`
+- `uri`: `mixer://idle-carrier`
+- `GET /mixer/state`: `idleCarrierActive: true`
+
+Lavalink 플러그인 API 제약상 이 캐리어의 `TrackStartEvent`/`TrackEndEvent(reason: "stopped")`를 서버에서 숨길 수 없습니다. 봇은 반드시 다음 규칙으로 처리해야 합니다.
+
+1. `identifier === "lavalink-mixer:idle-carrier"`(또는 `uri === "mixer://idle-carrier"`)인 트랙의 `TrackStartEvent`/`TrackEndEvent`는 무시하고 큐나 현재 곡(`now playing`)에 넣지 않습니다.
+2. 사용자가 곡 재생을 요청했을 때 현재 트랙이 캐리어이거나 `idleCarrierActive === true`라면 **유휴 상태(idle)**로 판단하고, 대기열에 쌓지 말고 즉시 일반 Lavalink `play()`(또는 `/mixer/queue/override`의 `PLAY_NOW`)를 호출합니다.
+3. Lavaplayer가 캐리어를 새 곡으로 즉시 교체하며, 진행 중인 TTS 공지는 끊기지 않고 새 곡을 덕킹한 채 끝까지 재생됩니다.
 
 ## 16. 증상별 점검과 완료 기준
 

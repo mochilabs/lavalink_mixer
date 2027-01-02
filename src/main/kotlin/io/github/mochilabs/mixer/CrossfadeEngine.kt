@@ -140,6 +140,8 @@ internal class CrossfadeEngine(
     private val subSourceMilliSamples = AtomicLong(0L)
     /** Per-chunk incoming source position, so a handoff can bridge already-mixed output. */
     private val handoffSourceMap = HandoffSourceMap()
+
+    fun lastRecordedBridgeSample(): Long = handoffSourceMap.lastRecordedChainEnd()
     @Volatile private var xfadeBeatMatched: Boolean = false
     @Volatile private var xfadeFallbackReason: String? = null
     private var subStartPositionMs: Long = 0L
@@ -614,6 +616,7 @@ internal class CrossfadeEngine(
         val droppedFrames: Long,
         val subStartPositionMs: Long,
         val sourceMap: HandoffSourceMap.Snapshot,
+        val incomingIsLocal: Boolean,
     )
 
     fun doHandoff() {
@@ -664,6 +667,9 @@ internal class CrossfadeEngine(
             // Before anything below changes what the feeder mixes: output
             // after this point is never bridged.
             val sourceMap = handoffSourceMap.freeze()
+            val incomingIsLocal = sub?.let {
+                try { it.sourceManager?.sourceName == "local" } catch (_: Exception) { false }
+            } ?: false
             refreshBeatmatchStatusLocked()
             val wasBeatMatched = xfadeBeatMatched
             val fallbackReason = xfadeFallbackReason
@@ -705,6 +711,7 @@ internal class CrossfadeEngine(
                         droppedFrames = deck.siphon.droppedFrames,
                         subStartPositionMs = subStartPositionMs,
                         sourceMap = sourceMap,
+                        incomingIsLocal = incomingIsLocal,
                     ),
                     epochAtStart,
                     seqAtStart,
@@ -871,6 +878,9 @@ internal class CrossfadeEngine(
             else -> null
         }
         if (result.skipped != null || outgoingBuffer == null) {
+            if (result.skipped != null && !handoff.incomingIsLocal) {
+                log.warn("handoff bridge skipped on guild {}: {}", host.guildId, result.skipped)
+            }
             mainPlayer.play(handoff.clone)
             return result
         }
@@ -888,7 +898,8 @@ internal class CrossfadeEngine(
                     return null
                 }
                 val endMs = frames.last().timecode + frameMs
-                val source = sourceMap.sourceAt(endMs * SAMPLE_RATE / 1000L)
+                val mappedSample = (endMs * SAMPLE_RATE / 1000L).coerceAtMost(sourceMap.lastChainEnd)
+                val source = sourceMap.sourceAt(mappedSample)
                 if (source == null) {
                     result.skipped = "buffered audio ends outside the recorded source map"
                     return null
@@ -905,7 +916,9 @@ internal class CrossfadeEngine(
                 result.frames = frames.size
                 result.bridgeMs = frames.size * frameMs
                 result.positionMs = positionMs
-                return frames.map { ImmutableAudioFrame(positionMs - (endMs - it.timecode), it.data, it.volume, it.format) }
+                return frames.map {
+                    ImmutableAudioFrame((positionMs - (endMs - it.timecode)).coerceAtLeast(0L), it.data, it.volume, it.format)
+                }
             }
 
             override fun onSourceStarted(startupMs: Long, prefixLeftFrames: Int) {
@@ -929,6 +942,8 @@ internal class CrossfadeEngine(
                 "handoff bridge on guild {}: {}ms of mixed audio covers the clone's start (built in {}us)",
                 host.guildId, result.bridgeMs, (System.nanoTime() - startedAt) / 1000L,
             )
+        } else if (!handoff.incomingIsLocal) {
+            log.warn("handoff bridge skipped on guild {}: {}", host.guildId, result.skipped)
         }
         return result
     }

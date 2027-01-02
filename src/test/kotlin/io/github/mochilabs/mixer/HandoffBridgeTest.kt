@@ -143,4 +143,29 @@ class HandoffBridgeTest {
         map.record(10, 1)
         assertEquals(listOf(10L), map.freeze().chainEnds.toList())
     }
+
+    @Test
+    fun `source map reports last recorded chain end`() {
+        val map = HandoffSourceMap(capacity = 4)
+        assertEquals(-1L, map.lastRecordedChainEnd())
+        map.record(960, 960_000)
+        assertEquals(960L, map.lastRecordedChainEnd())
+        map.record(1_920, 1_920_000)
+        assertEquals(1_920L, map.lastRecordedChainEnd())
+        map.reset()
+        assertEquals(-1L, map.lastRecordedChainEnd())
+    }
+
+    @Test
+    fun `drain honors shifted timecode boundary and retiming clamp stays non negative`() {
+        val source = AllocatingAudioFrameBuffer(5_000, format, AtomicBoolean(false))
+        // Simulate a container/codec offset of +40ms relative to chainPos.
+        for (tc in listOf(140L, 160L, 180L, 200L)) source.consume(frame(tc))
+        val drained = HandoffBridge.drain(source, 180L, format)
+        assertEquals(listOf(140L, 160L, 180L), drained.map { it.timecode })
+        // Clamping ensures retimed frames never go negative if positionMs < prefix length.
+        val endMs = drained.last().timecode + 20L
+        val retimed = drained.map { (10L - (endMs - it.timecode)).coerceAtLeast(0L) }
+        assertTrue(retimed.all { it >= 0L })
+    }
 }

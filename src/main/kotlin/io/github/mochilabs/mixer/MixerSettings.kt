@@ -28,6 +28,7 @@ internal class MixerSettings(config: MixerConfig) {
     @Volatile var silenceTailScanMs: Long = config.silenceTailScanMs
     @Volatile var tailConfirmMs: Long = config.tailConfirmMs
     @Volatile var crossfadeMode: CrossfadeMode = config.crossfadeMode
+    @Volatile var automixPrefetchLeadMs: Long = config.automixPrefetchLeadMs.coerceIn(5_000L, 120_000L)
     @Volatile var bpmScanMs: Long = config.bpmScanMs.coerceIn(5000, 60000)
     @Volatile var keyDetectionEnabled: Boolean = config.keyDetectionEnabled
     @Volatile var keyScanMs: Long = config.keyScanMs.coerceIn(5000, 60000)

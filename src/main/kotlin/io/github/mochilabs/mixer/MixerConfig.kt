@@ -16,12 +16,13 @@ class MixerConfig {
     var duckFadeMs: Long = 300
     var maskMs: Long = 80
     /**
-     * Minimum outgoing audio left after a crossfade handoff when the incoming
-     * track is remote. That already-mixed audio covers the time the incoming
-     * clone needs to open and seek; 0 keeps the full window and accepts a
-     * gap on slow sources.
+     * Target buffered outgoing audio covering a remote incoming clone's open
+     * and seek latency across a crossfade handoff. With decode-side handoff,
+     * buffered crossfade frames count toward this target, and extra post-fade
+     * headroom is reserved only when `crossfadeMs < handoffBridgeMs`. `0`
+     * disables both the early handoff and the post-fade headroom.
      */
-    var handoffBridgeMs: Long = 1500
+    var handoffBridgeMs: Long = 3500
 
     // Volume normalization is opt-in: every preloaded track is decoded once
     // more for loudness analysis, which costs CPU/bandwidth.
@@ -62,6 +63,12 @@ class MixerConfig {
      * track (one extra decode per preloaded track) and shapes every transition from them.
      */
     var crossfadeMode: CrossfadeMode = CrossfadeMode.SIMPLE
+    /**
+     * How long before the crossfade window automix requests the next track.
+     * Single-pass analysis decodes faster than realtime, so this replaces the
+     * old `2 * bpmScanMs + 7s` formula (which fired ~72s before track end).
+     */
+    var automixPrefetchLeadMs: Long = 20_000L
     /** Head window (ms) decoded for tempo analysis; 30s spans ~15-60 beats across 60-200 BPM. */
     var bpmScanMs: Long = 30000
 

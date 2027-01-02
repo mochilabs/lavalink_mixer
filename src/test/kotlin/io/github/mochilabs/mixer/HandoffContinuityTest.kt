@@ -77,8 +77,19 @@ class HandoffContinuityTest {
         assertSeamless(responseDelayMs = 1_000L, outgoingEndMs = null)
     }
 
-    private fun assertSeamless(responseDelayMs: Long, outgoingEndMs: Long? = 6_000L) {
-        val outgoingFile = wavFile("handoff-out", seconds = if (outgoingEndMs == null) 8 else 12) { i, _ -> sin(2 * PI * 440.0 * i / sampleRate) * 0.5 to 0.0 }
+    @Test
+    fun `handoff at the outgoing file end covers a very slow 3s source`() {
+        // Use a 12s outgoing file so the 5s initial prefill doesn't push
+        // startOverlap past the fade start before the queue even arms.
+        assertSeamless(responseDelayMs = 3_000L, outgoingEndMs = null, outgoingSeconds = 12)
+    }
+
+    private fun assertSeamless(
+        responseDelayMs: Long,
+        outgoingEndMs: Long? = 6_000L,
+        outgoingSeconds: Int = if (outgoingEndMs == null) 8 else 12,
+    ) {
+        val outgoingFile = wavFile("handoff-out", seconds = outgoingSeconds) { i, _ -> sin(2 * PI * 440.0 * i / sampleRate) * 0.5 to 0.0 }
         val incomingBytes = wavBytes(incomingSeconds) { i, n ->
             val amp = ampLow + (ampHigh - ampLow) * i / n
             sin(2 * PI * 880.0 * i / sampleRate) * 0.5 to sin(2 * PI * 1_000.0 * i / sampleRate) * amp
@@ -87,11 +98,26 @@ class HandoffContinuityTest {
         // must start (its prefill has its own deadline), and the clone's
         // open/seek latency is what the handoff has to cover.
         val slow = java.util.concurrent.atomic.AtomicBoolean(false)
-        val url = slowServer(incomingBytes) { if (slow.get()) responseDelayMs else 0L }
+        val cloneDelayed = java.util.concurrent.atomic.AtomicBoolean(false)
+        // Delay the clone's initial open once so total startup matches responseDelayMs
+        // instead of doubling on both header GET and Range seek GET.
+        val url = slowServer(incomingBytes) {
+            if (slow.get() && cloneDelayed.compareAndSet(false, true)) responseDelayMs else 0L
+        }
 
         val manager = DefaultAudioPlayerManager().apply {
             registerSourceManager(LocalAudioSourceManager())
-            registerSourceManager(HttpAudioSourceManager())
+            // Keep the test server's 3s delay from tripping Lavaplayer's default 3s read timeout.
+            registerSourceManager(HttpAudioSourceManager().apply {
+                configureBuilder {
+                    it.setDefaultRequestConfig(
+                        org.apache.http.client.config.RequestConfig.custom()
+                            .setSocketTimeout(10_000)
+                            .setConnectTimeout(10_000)
+                            .build(),
+                    )
+                }
+            })
             configuration.outputFormat = format
         }
         cleanup += { manager.shutdown() }
@@ -127,24 +153,39 @@ class HandoffContinuityTest {
         pump(player, mixer, amps) {
             if (mixer.isXfadeActive()) slow.set(true)
             if (handoffFrame < 0 && player.playingTrack != null && player.playingTrack !== trackA) handoffFrame = amps.size
-            handoffFrame >= 0 && amps.size - handoffFrame > (responseDelayMs + 2_000L) / 20
+            handoffFrame >= 0 && amps.size - handoffFrame > (responseDelayMs + 2_500L) / 20
         }
         assertTrue(slow.get(), "the overlap never started")
         assertTrue(handoffFrame >= 0, "the crossfade never handed off (recorded ${amps.size * 20}ms)")
 
-        // The fade has finished by the handoff, so from here on the right
-        // channel is the incoming ramp at unity gain.
+        // With decode-side handoff, the bridge prefix can still carry the tail
+        // of the 2s fade-in before Track B reaches unity gain. Check silence
+        // across the entire audible bridge->clone seam, and check monotonic
+        // ramp continuity once the fade-in has completed.
+        val firstIncoming = (0 until amps.size).firstOrNull { amps[it] > 0.005 } ?: handoffFrame
+        val firstAudible = (maxOf(handoffFrame, firstIncoming) until amps.size).firstOrNull { amps[it] >= ampLow * 0.5 }
+            ?: amps.size
+        assertTrue(firstAudible < amps.size, "incoming audio never became audible after handoff")
+        val unityStart = maxOf(firstAudible + 1, firstIncoming + (2_000 / 20) + 5)
+
         val expectedStep = (ampHigh - ampLow) * 0.02 / incomingSeconds
         val problems = mutableListOf<String>()
         var silentRun = 0
         var longestSilentRun = 0
-        for (i in handoffFrame until amps.size) {
+        var silentStart = -1
+        var longestStart = -1
+        for (i in firstAudible until amps.size) {
             if (amps[i] < ampLow * 0.5) {
+                if (silentRun == 0) silentStart = i
                 silentRun++
-                longestSilentRun = maxOf(longestSilentRun, silentRun)
+                if (silentRun > longestSilentRun) {
+                    longestSilentRun = silentRun
+                    longestStart = silentStart
+                }
                 continue
             }
             silentRun = 0
+            if (i < unityStart) continue
             val prev = amps[i - 1]
             if (prev < ampLow * 0.5) continue
             val step = amps[i] - prev
@@ -155,7 +196,9 @@ class HandoffContinuityTest {
         }
         assertTrue(
             longestSilentRun <= 1,
-            "output went silent for ${longestSilentRun * 20}ms after the handoff (source delay ${responseDelayMs}ms)",
+            "output went silent for ${longestSilentRun * 20}ms after the handoff (source delay ${responseDelayMs}ms, " +
+                "handoff=$handoffFrame firstIncoming=$firstIncoming firstAudible=$firstAudible silentAt=$longestStart " +
+                "total=${amps.size})",
         )
         assertTrue(problems.isEmpty(), "incoming audio was not continuous across the handoff: ${problems.take(5)}")
     }

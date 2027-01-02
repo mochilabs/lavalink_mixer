@@ -4,6 +4,7 @@ import com.sedmelluq.discord.lavaplayer.player.DefaultAudioPlayerManager
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.Test
+import java.net.URLClassLoader
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.test.assertEquals
@@ -196,5 +197,66 @@ class MixerNativeLoaderTest {
             NativeError.INVALID_HANDLE.code,
             NativeBridge.nativeTestProcess(0L, buf.bytes, 0, 4),
         )
+    }
+
+    @Test
+    fun `native library loads and resolves JNI symbols in an isolated plugin child classloader`() {
+        val built = System.getProperty("mixer.native.built")?.toBoolean() == true
+        val enabled = MixerNativeLoader.isEnabledBySystemProperty(MixerNativeLoader.PROP_ENABLED)
+        assumeTrue(built && enabled, "Run with -PbuildNative=true")
+
+        val pluginClassesUrl = MixerNativeLoader::class.java.protectionDomain.codeSource.location
+        val resourcesUrl = MixerNativeLoader::class.java.getResource("/natives/")?.toURI()
+            ?.let { uri ->
+                // Strip the trailing "/natives/" to get the resources root URL.
+                java.net.URI(uri.toString().removeSuffix("natives/")).toURL()
+            }
+        val urls = listOfNotNull(pluginClassesUrl, resourcesUrl).distinct().toTypedArray()
+
+        // Mirrors Lavalink's PluginClassLoader: plugin classes (io.github.mochilabs.mixer.*) are
+        // loaded child-first, while shared server libraries (including dev.arbjerg:native-loader)
+        // stay in the parent classloader.
+        val childLoader = object : URLClassLoader(urls, MixerNativeLoader::class.java.classLoader) {
+            override fun loadClass(name: String, resolve: Boolean): Class<*> {
+                if (name.startsWith("io.github.mochilabs.mixer.")) {
+                    synchronized(getClassLoadingLock(name)) {
+                        val existing = findLoadedClass(name)
+                        val loaded = existing ?: findClass(name)
+                        if (resolve) resolveClass(loaded)
+                        return loaded
+                    }
+                }
+                return super.loadClass(name, resolve)
+            }
+        }
+
+        childLoader.use { loader ->
+            val childMixerLoaderClass = loader.loadClass("io.github.mochilabs.mixer.MixerNativeLoader")
+            val childNativeBridgeClass = loader.loadClass("io.github.mochilabs.mixer.NativeBridge")
+            assertTrue(childMixerLoaderClass.classLoader === loader)
+            assertTrue(childNativeBridgeClass.classLoader === loader)
+            assertTrue(
+                com.github.natanbc.nativeloader.NativeLibLoader::class.java.classLoader !== loader,
+                "native-loader must remain in the parent classloader",
+            )
+
+            val instance = childMixerLoaderClass.getField("INSTANCE").get(null)
+            // Use the default parameter bridge so defaultLoad / NativeBridge probes run inside childLoader.
+            val ensureLoadedDefault = childMixerLoaderClass.getDeclaredMethod(
+                "ensureLoaded\$default",
+                childMixerLoaderClass,
+                Boolean::class.javaPrimitiveType,
+                Function0::class.java,
+                Function0::class.java,
+                Function0::class.java,
+                Int::class.javaPrimitiveType,
+                Any::class.java,
+            )
+            val loaded = ensureLoadedDefault.invoke(null, instance, true, null, null, null, 0b1110, null) as Boolean
+            assertTrue(loaded, "MixerNativeLoader must load and resolve JNI in a child PluginClassLoader")
+
+            val nativeAbiVersion = childNativeBridgeClass.getDeclaredMethod("nativeAbiVersion")
+            assertEquals(NativeBridge.ABI_VERSION, nativeAbiVersion.invoke(null))
+        }
     }
 }

@@ -1,11 +1,26 @@
 package io.github.mochilabs.mixer
 
-import com.github.natanbc.nativeloader.NativeLibLoader
+import com.github.natanbc.nativeloader.LibraryBinaryLoader
+import com.github.natanbc.nativeloader.SystemNativeLibraryProperties
+import com.github.natanbc.nativeloader.system.SystemType
+import java.io.IOException
+import java.nio.file.FileSystems
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.Paths
+import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.PosixFilePermissions
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Loads the bundled `mixer_native` binary once through `dev.arbjerg:native-loader:0.0.1`
- * and gates access with ABI checks, system properties, and reports the outcome through [NativeLog].
+ * Loads the bundled `mixer_native` binary once and gates access with ABI checks, system
+ * properties, and reports the outcome through [NativeLog].
+ *
+ * Uses `dev.arbjerg:native-loader` only for platform detection and resource lookup, then calls
+ * [System.load] directly from this class. `NativeLibLoader.load()` cannot be called directly
+ * because `native-loader` lives in Lavalink's parent classloader whereas `NativeBridge` lives in
+ * the plugin's `PluginClassLoader`; the JVM binds `System.load` to the caller's classloader, so
+ * loading through `NativeLibLoader` causes `UnsatisfiedLinkError` on every plugin JNI call.
  */
 internal object MixerNativeLoader {
     const val LIB_NAME = "mixer_native"
@@ -163,8 +178,9 @@ internal object MixerNativeLoader {
                 is UnsatisfiedLinkError,
                 is NoClassDefFoundError,
                 is SecurityException,
+                is IllegalArgumentException,
                 is IllegalStateException,
-                is java.io.IOException -> {
+                is IOException -> {
                     val reason = "${t.javaClass.simpleName}: ${t.message ?: "load failed"}"
                     // Expected for a JAR built without Rust, so the stack trace stays at DEBUG.
                     NativeLog.warnOnce("not available on $platform ($reason); all DSP uses Kotlin/lavadsp")
@@ -184,7 +200,59 @@ internal object MixerNativeLoader {
     }
 
     private fun defaultLoad() {
-        NativeLibLoader.create(MixerNativeLoader::class.java, LIB_NAME).load()
+        val properties = SystemNativeLibraryProperties(LIB_NAME, "nativeloader.")
+        val explicitPath = properties.libraryPath()
+        if (explicitPath != null) {
+            System.load(Paths.get(explicitPath).toAbsolutePath().toString())
+            return
+        }
+
+        val systemType = SystemType.detect(properties)
+        val libraryFileName = systemType.formatLibraryName(LIB_NAME)
+        val explicitDir = properties.libraryDirectory()
+        if (explicitDir != null) {
+            System.load(Paths.get(explicitDir, libraryFileName).toAbsolutePath().toString())
+            return
+        }
+
+        val resourceStream = LibraryBinaryLoader.fromResources(MixerNativeLoader::class.java)
+            .loadLibrary(systemType, LIB_NAME)
+            ?: throw UnsatisfiedLinkError(
+                "Bundled native library not found at /natives/${systemType.formatSystemName()}/$libraryFileName",
+            )
+
+        val extractedFile = resourceStream.use { input ->
+            val extractionDir = createExtractionDirectory(properties.extractionPath())
+            val target = extractionDir.resolve(libraryFileName)
+            Files.copy(input, target, StandardCopyOption.REPLACE_EXISTING)
+            setPosixExecutableIfSupported(target)
+            target.toFile().deleteOnExit()
+            target
+        }
+
+        // Must be invoked directly from a class in the plugin ClassLoader so HotSpot registers
+        // the library against the same ClassLoader that defines NativeBridge and domain bridges.
+        System.load(extractedFile.toAbsolutePath().toString())
+    }
+
+    private fun createExtractionDirectory(configuredPath: String?): Path {
+        val dir = if (configuredPath != null) {
+            val base = Paths.get(configuredPath)
+            Files.createDirectories(base)
+            Files.createTempDirectory(base, "mixer-native-")
+        } else {
+            Files.createTempDirectory("mixer-native-")
+        }
+        dir.toFile().deleteOnExit()
+        return dir
+    }
+
+    private fun setPosixExecutableIfSupported(path: Path) {
+        if ("posix" in FileSystems.getDefault().supportedFileAttributeViews()) {
+            runCatching {
+                Files.setPosixFilePermissions(path, PosixFilePermissions.fromString("rwx------"))
+            }
+        }
     }
 
     internal fun isEnabledBySystemProperty(key: String): Boolean {

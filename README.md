@@ -90,7 +90,8 @@ mixer:
   crossfadeCurve: EQUAL_POWER   # EQUAL_POWER, LINEAR, or S_CURVE (simple mode only)
   crossfadeMode: SIMPLE         # SIMPLE or AUTOMIX
   fadeInMs: 300
-  handoffBridgeMs: 1500
+  handoffBridgeMs: 3500
+  automixPrefetchLeadMs: 20000  # how early automix asks for the next track (5000 to 120000)
 
   # Announcement ducking and concurrency
   duckLevel: 0.2
@@ -139,7 +140,7 @@ mixer:
 
 Crossfade defaults to enabled in `simple` mode. Silence trimming and normalization default to disabled, and so does `automix`, because each needs extra decoding of every preloaded track. Gapless advance to a queued next track is always on.
 
-When the incoming track is not a local file, a crossfade ends at least `handoffBridgeMs` before the outgoing track's end. The outgoing audio already mixed after that point plays while the incoming track reopens its stream at the handoff, so a slow source does not cut out. `0` keeps the full window and accepts a short gap on slow sources. It has no REST setter.
+When the incoming track is not a local file, it reopens its stream at the handoff. Audio that is already mixed plays meanwhile, so a slow source does not cut out. `handoffBridgeMs` is how much of that audio to aim for, limited to `frameBufferDuration` minus 500 ms. The buffered crossfade counts toward it, so the crossfade ends before the outgoing track's end by only what is missing, and by at least 500 ms. `0` keeps the full window and accepts a short gap on slow sources. It has no REST setter.
 
 ## Transitions and audio processing
 
@@ -295,7 +296,7 @@ The bot owns queue selection. After initial playback starts, the plugin owns adv
 4. The server performs the transition and sends `MixerAdvancedEvent` with `handoffType: "CROSSFADE"` or `"GAPLESS"`.
 5. The bot synchronizes its local queue without starting the same track again.
 
-The prefetch window is `crossfadeMs + 7000` ms. In automix mode it becomes `crossfadeMs + min(2 * bpmScanMs + 7000, 120000)` ms. Short tracks have a 500 ms settle delay, and reset grace can delay dispatch further.
+The prefetch window is `crossfadeMs + 7000` ms. In automix mode it becomes `crossfadeMs + automixPrefetchLeadMs` (default 20000) ms. A track shorter than the window waits until `min(15000, duration / 3, duration - crossfadeMs - 2000)` ms have played. Short tracks have a 500 ms settle delay, and reset grace can delay dispatch further.
 
 Use a new key for each logical operation and reuse that key when retrying the same request. The server retains 64 recent operation fingerprints per guild in memory. A retained match returns a duplicate response, while a mismatch returns HTTP 422. Lower epochs return HTTP 409 for new requests; equal epochs are accepted. Reset, eviction, and process restart limit deduplication.
 

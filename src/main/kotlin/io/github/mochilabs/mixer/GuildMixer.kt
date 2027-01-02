@@ -183,7 +183,7 @@ class GuildMixer(
     var beatmatchMinConfidence: Float by settings::beatmatchMinConfidence
 
     // ---- Protocol State ----
-    private val protocol = ProtocolController(object : MixerCore {
+    private val protocol: ProtocolController = ProtocolController(object : MixerCore {
         override val guildId: Long get() = this@GuildMixer.guildId
         override val lock: Any get() = this@GuildMixer.lock
         override val playerMutationLock: Any get() = this@GuildMixer.playerMutationLock
@@ -238,7 +238,11 @@ class GuildMixer(
 
         override fun syncPlayingStateOnResetLocked(playing: AudioTrack?) {
             if (playing != null) {
-                syncChainPos(this@GuildMixer.safePosition(playing))
+                val alreadyTracking = (playing === lastMainTrack || playing === protocol.lastCountedTrack) &&
+                    feeder.filterRuns > 0L
+                if (!alreadyTracking) {
+                    syncChainPos(this@GuildMixer.safePosition(playing))
+                }
                 if (normalizationEnabled) {
                     knownNormGainLocked(playing)?.let { mainNorm.rampTo(it, msToSamples(NORM_RAMP_MS)) }
                 }
@@ -355,6 +359,7 @@ class GuildMixer(
         }
 
         override fun resetTailCut() = tailCutter.reset()
+        override fun syncChainPos(positionMs: Long) = this@GuildMixer.syncChainPos(positionMs)
         override fun safePosition(track: AudioTrack): Long = this@GuildMixer.safePosition(track)
         override fun leadForLocked(track: AudioTrack): Long = this@GuildMixer.leadForLocked(track)
         override fun seekPastLead(track: AudioTrack) = this@GuildMixer.seekPastLead(track)
@@ -414,6 +419,8 @@ class GuildMixer(
     var feederStaleMs: Long by feeder::staleMs
 
     private val chainPos = AtomicLong(0L)
+    @Volatile private var hasFilterSeekSync: Boolean = false
+    @Volatile private var lastFilterSeekSyncNanos: Long = 0L
     val siphon: SiphonQueue get() = deck.siphon
 
     private data class StartSnap(val xfade: Boolean, val leadMs: Long, val fadeInMs: Long, val fadeTarget: Float)
@@ -424,12 +431,17 @@ class GuildMixer(
             // sequence bookkeeping. Anything else starting means a real track
             // took over the player, so the carrier reference is stale.
             if (SilenceAudioTrack.isCarrier(track)) return
-            synchronized(lock) { idleCarrierIdleSinceMs = 0L }
             // Snapshot under lock; the (potentially blocking) seek runs outside it
             // so the voice thread never stalls behind us.
+            var foreignPlayer = false
             val snap = synchronized(lock) {
                 val currentMain = main?.audioPlayer
-                if (currentMain != null && player !== currentMain) return@synchronized null
+                if (currentMain != null && player !== currentMain) {
+                    foreignPlayer = true
+                    return@synchronized null
+                }
+                idleCarrierIdleSinceMs = 0L
+                feeder.reset()
                 tailCutter.reset()
                 tailWatch = silenceSkipEnabled && !protocol.preserveTransition
                 // The client-side play() is the ground truth for "audio is
@@ -463,6 +475,7 @@ class GuildMixer(
                     )
                 }
             }
+            if (foreignPlayer) return
             if (snap == null) {
                 // Masked handoff start: doHandoff already carried the sub's
                 // normalization gain over for this track; do not reset it.
@@ -840,6 +853,18 @@ class GuildMixer(
         if (positionMs >= 0) chainPos.set(positionMs * SAMPLE_RATE / 1000)
     }
 
+    /** Re-bases the decode-side position from [MixerFilter.seekPerformed] so [decidePollLocked] does not overwrite it with audible lag. */
+    fun syncChainPosFromFilter(positionMs: Long, feederId: Long = 0L) {
+        if (positionMs < 0) return
+        if (feederId != 0L && !feeder.allowsSeekSync(feederId)) return
+        chainPos.set(positionMs * SAMPLE_RATE / 1000)
+        lastFilterSeekSyncNanos = System.nanoTime()
+        hasFilterSeekSync = true
+    }
+
+    private fun recentFilterSeekSync(): Boolean =
+        hasFilterSeekSync && System.nanoTime() - lastFilterSeekSyncNanos <= FILTER_SEEK_SYNC_GRACE_NANOS
+
     internal fun chainPosSamples(): Long = chainPos.get()
 
     fun noteUnderrun(missing: Int, requested: Int) = crossfade.noteUnderrun(missing, requested)
@@ -949,12 +974,25 @@ class GuildMixer(
 
     /** Keeps the secondary decoder flowing; its PCM is captured by the siphon filter. */
     fun drain() {
-        val sub = synchronized(lock) { deck.player?.takeIf { it.playingTrack != null } }
+        val (sub, xfade) = synchronized(lock) {
+            deck.player?.takeIf { it.playingTrack != null } to crossfade.xfadeActive
+        }
         // Providing frees the decoder's frame buffer and lets it produce more PCM.
-        // Keep prewarmed audio bounded while the main decoder has not reached the fade.
-        if (sub != null && (overlays.overlayActive || siphon.pendingSamples < SAMPLE_RATE)) {
+        // Keep prewarmed audio bounded while the main decoder has not reached the fade;
+        // once the overlap is active, pump up to a bounded burst per tick so main-decoder
+        // bursts, tempo > 1.0, and post-fade bridge headroom do not starve the siphon.
+        if (sub != null) {
             try {
-                sub.provide(deck.drainFrame)
+                if (xfade) {
+                    val targetSamples = minOf(siphon.capacitySamples / 2, SAMPLE_RATE * 2)
+                    var pumped = 0
+                    while (pumped < MAX_XFADE_DRAIN_FRAMES && siphon.pendingSamples < targetSamples) {
+                        if (!sub.provide(deck.drainFrame)) break
+                        pumped++
+                    }
+                } else if (overlays.overlayActive || siphon.pendingSamples < SAMPLE_RATE) {
+                    sub.provide(deck.drainFrame)
+                }
             } catch (e: Exception) {
                 log.warn("sub drain failed on guild {}", guildId, e)
             }
@@ -1035,23 +1073,28 @@ class GuildMixer(
             return PollAction.None
         }
         val pos = safePosition(track)
-        if (pos < lastPosition - 1500) {
-            // User seeked backwards: any armed overlap is stale.
-            effectBus.requestRelease()
-            tailCutter.reset()
-            feeder.resetHeartbeatLocked(pos)
-            syncChainPos(pos)
-            if (crossfade.xfadeActive) return PollAction.AbortXfade("seek during crossfade")
-        } else if (pos > lastPosition + 2500 && pos * SAMPLE_RATE / 1000 > chainPos.get() + SAMPLE_RATE) {
-            // Forward seek (e.g. fresh session restore seeking to saved position):
-            // re-base chainPos if track.position jumped ahead of the decoded chain.
-            effectBus.requestRelease()
-            tailCutter.reset()
-            feeder.resetHeartbeatLocked(pos)
-            syncChainPos(pos)
+        val playingBridgePrefix = HandoffBridge.isPlayingPrefix(track)
+        if (!playingBridgePrefix) {
+            if (pos < lastPosition - 1500) {
+                // User seeked backwards: any armed overlap is stale.
+                effectBus.requestRelease()
+                tailCutter.reset()
+                feeder.resetHeartbeatLocked(pos)
+                if (!recentFilterSeekSync()) syncChainPos(pos)
+                if (crossfade.xfadeActive) return PollAction.AbortXfade("seek during crossfade")
+            } else if (pos > lastPosition + 2500 && pos * SAMPLE_RATE / 1000 > chainPos.get() + SAMPLE_RATE) {
+                // Forward seek (e.g. fresh session restore seeking to saved position):
+                // re-base chainPos if track.position jumped ahead of the decoded chain.
+                effectBus.requestRelease()
+                tailCutter.reset()
+                feeder.resetHeartbeatLocked(pos)
+                if (!recentFilterSeekSync()) syncChainPos(pos)
+            }
         }
         lastPosition = pos
-        feeder.checkHeartbeatLocked(main != null, audioPlayer, pos)
+        if (!playingBridgePrefix) {
+            feeder.checkHeartbeatLocked(main != null, audioPlayer, pos)
+        }
         // Opportunistic promotion: analysis may have finished since queue.
         promoteIfPendingLocked()
         tailWatch = silenceSkipEnabled && !protocol.preserveTransition
@@ -1754,6 +1797,12 @@ class GuildMixer(
 
         /** Max time past the window opening to wait for incoming-track analysis before overlapping anyway. */
         private const val FEATURE_WAIT_MS = 2000L
+
+        /** Max non-blocking secondary frames drained per 20ms scheduler tick while a crossfade is active. */
+        private const val MAX_XFADE_DRAIN_FRAMES = 16
+
+        /** Grace window after [MixerFilter.seekPerformed] during which [decidePollLocked] preserves decode-side [chainPos]. */
+        private const val FILTER_SEEK_SYNC_GRACE_NANOS = 2_000_000_000L
 
         /**
          * How long a FINISHED/LOAD_FAILED main track counts as "the armed track,

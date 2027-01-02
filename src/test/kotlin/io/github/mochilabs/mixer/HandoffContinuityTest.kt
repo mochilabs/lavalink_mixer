@@ -28,6 +28,7 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.test.AfterTest
 import kotlin.test.Test
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
@@ -82,6 +83,150 @@ class HandoffContinuityTest {
         // Use a 12s outgoing file so the 5s initial prefill doesn't push
         // startOverlap past the fade start before the queue even arms.
         assertSeamless(responseDelayMs = 3_000L, outgoingEndMs = null, outgoingSeconds = 12)
+    }
+
+    @Test
+    fun `consecutive bridged handoffs A to B to C preserve chainPos and bridge both transitions without gaps`() {
+        val responseDelayMs = 600L
+        val trackAFile = wavFile("handoff-chain-a", seconds = 12) { i, _ ->
+            sin(2 * PI * 440.0 * i / sampleRate) * 0.5 to 0.0
+        }
+        val trackBBytes = wavBytes(18) { i, _ ->
+            sin(2 * PI * 660.0 * i / sampleRate) * 0.5 to sin(2 * PI * 1_000.0 * i / sampleRate) * 0.35
+        }
+        val trackCBytes = wavBytes(12) { i, n ->
+            val amp = 0.45 + 0.40 * i / n
+            sin(2 * PI * 880.0 * i / sampleRate) * 0.5 to sin(2 * PI * 1_000.0 * i / sampleRate) * amp
+        }
+
+        val slowB = java.util.concurrent.atomic.AtomicBoolean(false)
+        val delayedB = java.util.concurrent.atomic.AtomicBoolean(false)
+        val urlB = slowServer(trackBBytes) {
+            if (slowB.get() && delayedB.compareAndSet(false, true)) responseDelayMs else 0L
+        }
+
+        val slowC = java.util.concurrent.atomic.AtomicBoolean(false)
+        val delayedC = java.util.concurrent.atomic.AtomicBoolean(false)
+        val urlC = slowServer(trackCBytes) {
+            if (slowC.get() && delayedC.compareAndSet(false, true)) responseDelayMs else 0L
+        }
+
+        val manager = DefaultAudioPlayerManager().apply {
+            registerSourceManager(LocalAudioSourceManager())
+            registerSourceManager(HttpAudioSourceManager().apply {
+                configureBuilder {
+                    it.setDefaultRequestConfig(
+                        org.apache.http.client.config.RequestConfig.custom()
+                            .setSocketTimeout(10_000)
+                            .setConnectTimeout(10_000)
+                            .build(),
+                    )
+                }
+            })
+            configuration.outputFormat = format
+        }
+        cleanup += { manager.shutdown() }
+        val mixer = GuildMixer(22L, manager, MixerConfig().apply {
+            crossfadeEnabled = true
+            crossfadeMs = 2_000
+            fadeInMs = 0
+            maskMs = 80
+            silenceSkipEnabled = false
+        }, java.util.concurrent.Executor { it.run() })
+        cleanup += { mixer.destroy() }
+        val player = manager.createPlayer()
+        cleanup += { player.destroy() }
+        player.setFilterFactory(PcmFilterFactory { _, _, output -> mutableListOf(mixer.newFilter(output)) })
+        mixer.attachMain(iPlayer(22L, player))
+
+        val trackA = loadTrack(manager, trackAFile.absolutePath)
+        val trackB = loadTrack(manager, urlB)
+        val trackC = loadTrack(manager, urlC)
+        player.playTrack(trackA)
+        mixer.reset(1L, UUID.randomUUID().toString(), windowOpenGraceMs = 0L)
+        assertIs<ArmResult.Success>(
+            mixer.arm(1L, UUID.randomUUID().toString(), trackB, false, outgoingEndPositionMs = 5_500L),
+        )
+
+        val amps = ArrayList<Double>()
+        var handoffABFrame = -1
+        var handoffBCFrame = -1
+        var trackBInstance: AudioTrack? = null
+        var armedC = false
+        var sawBridgeB = false
+        var sawBridgeC = false
+        var bChainFloorSamples = 0L
+        var chainRewoundOnB = false
+        var sawPositionDropOnB = false
+        var maxPosOnB = 0L
+
+        pump(player, mixer, amps) {
+            val current = player.playingTrack
+            if (handoffABFrame < 0 && mixer.isXfadeActive()) slowB.set(true)
+            if (handoffABFrame < 0 && current != null && current !== trackA) {
+                handoffABFrame = amps.size
+                trackBInstance = current
+                bChainFloorSamples = mixer.chainPosSamples()
+                if (HandoffBridge.isPlayingPrefix(current)) sawBridgeB = true
+            }
+            if (trackBInstance != null && current === trackBInstance) {
+                if (HandoffBridge.isPlayingPrefix(current)) sawBridgeB = true
+                val posB = current.position
+                if (posB > maxPosOnB) maxPosOnB = posB
+                if (posB < maxPosOnB - 1_500L) sawPositionDropOnB = true
+                if (mixer.chainPosSamples() + sampleRate / 2 < bChainFloorSamples) {
+                    chainRewoundOnB = true
+                }
+                assertFalse(mixer.filterMissingForTest(), "filterMissing flagged while Track B bridge played")
+                if (!armedC) {
+                    armedC = true
+                    // Track B starts around ~4.5-5s and immediately pre-buffers 5s (~9.5-10s);
+                    // choose an outgoing end beyond that prefill so B -> C overlaps and bridges cleanly.
+                    assertIs<ArmResult.Success>(
+                        mixer.arm(1L, UUID.randomUUID().toString(), trackC, false, outgoingEndPositionMs = 13_500L),
+                    )
+                }
+                if (mixer.isXfadeActive()) slowC.set(true)
+            }
+            if (trackBInstance != null && handoffBCFrame < 0 && current != null && current !== trackBInstance) {
+                handoffBCFrame = amps.size
+                if (HandoffBridge.isPlayingPrefix(current)) sawBridgeC = true
+            }
+            if (handoffBCFrame >= 0 && current != null && HandoffBridge.isPlayingPrefix(current)) {
+                sawBridgeC = true
+            }
+            handoffBCFrame >= 0 && amps.size - handoffBCFrame > (responseDelayMs + 1_800L) / 20
+        }
+
+        assertTrue(handoffABFrame >= 0, "Track A -> Track B never handed off")
+        assertTrue(sawBridgeB, "Track A -> Track B did not use BridgingFrameBuffer")
+        assertTrue(sawPositionDropOnB, "Track B did not exercise queuedSeek -> prefix timecode drop")
+        assertFalse(chainRewoundOnB, "decidePollLocked rewound chainPos during Track B bridge playback")
+        assertTrue(slowC.get(), "Track B -> Track C overlap never started")
+        assertTrue(handoffBCFrame >= 0, "Track B -> Track C never handed off")
+        assertTrue(sawBridgeC, "Track B -> Track C failed to bridge (second handoff drained empty prefix)")
+
+        val firstAudible = (handoffABFrame until amps.size).firstOrNull { amps[it] >= 0.15 } ?: amps.size
+        assertTrue(firstAudible < handoffBCFrame, "Track B never became audible before second handoff")
+        var silentRun = 0
+        var longestSilentRun = 0
+        var longestAt = -1
+        for (i in firstAudible until amps.size) {
+            if (amps[i] < 0.15) {
+                silentRun++
+                if (silentRun > longestSilentRun) {
+                    longestSilentRun = silentRun
+                    longestAt = i
+                }
+            } else {
+                silentRun = 0
+            }
+        }
+        assertTrue(
+            longestSilentRun <= 1,
+            "consecutive handoffs had a ${longestSilentRun * 20}ms silence gap at frame $longestAt " +
+                "(handoffAB=$handoffABFrame handoffBC=$handoffBCFrame total=${amps.size})",
+        )
     }
 
     private fun assertSeamless(

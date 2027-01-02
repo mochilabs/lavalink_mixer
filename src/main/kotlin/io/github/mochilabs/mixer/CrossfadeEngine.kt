@@ -50,6 +50,7 @@ internal interface CrossfadeHost {
     fun setMaskingLocked(track: AudioTrack?)
     fun resetTailCut()
 
+    fun syncChainPos(positionMs: Long)
     fun safePosition(track: AudioTrack): Long
     fun leadForLocked(track: AudioTrack): Long
     /** Takes [lock] itself. */
@@ -790,8 +791,6 @@ internal class CrossfadeEngine(
                 deck.subGain.setNow(0f)
                 // A parallel announcement still talking over the music keeps its duck.
                 val maskTarget = deck.duck.target
-                deck.mainGain.setNow(0f)
-                deck.mainGain.rampTo(maskTarget, GuildMixer.msToSamples(settings.maskMs).coerceAtLeast(1))
                 // Handoff carries the sub track's normalization gain over to the
                 // main slot so the incoming track keeps its level through the mask.
                 mainNorm.copyFrom(subNorm)
@@ -860,6 +859,11 @@ internal class CrossfadeEngine(
             skipped?.let { "no bridge: $it" } ?: "bridged ${bridgeMs}ms ($frames frames), clone starts at ${positionMs}ms"
     }
 
+    private fun armMaskRamp(target: Float) {
+        deck.mainGain.setNow(0f)
+        deck.mainGain.rampTo(target, GuildMixer.msToSamples(settings.maskMs).coerceAtLeast(1))
+    }
+
     /**
      * Starts the handoff clone behind the outgoing track's already-mixed
      * frames (see [HandoffBridge]). The clone starts where those frames end,
@@ -881,6 +885,7 @@ internal class CrossfadeEngine(
             if (result.skipped != null && !handoff.incomingIsLocal) {
                 log.warn("handoff bridge skipped on guild {}: {}", host.guildId, result.skipped)
             }
+            armMaskRamp(mainLevel)
             mainPlayer.play(handoff.clone)
             return result
         }
@@ -888,6 +893,7 @@ internal class CrossfadeEngine(
         // Cleared by the builder; stays set when Lavaplayer did not create the
         // clone's buffer through the wrapped factory on this thread.
         result.skipped = "clone buffer was not created through the bridge factory"
+        var builderHandledGain = false
         val builder = object : HandoffBridge.PrefixBuilder {
             override fun build(format: AudioDataFormat): List<AudioFrame>? {
                 val frameMs = format.frameDuration().toLong()
@@ -895,6 +901,8 @@ internal class CrossfadeEngine(
                 val frames = HandoffBridge.drain(outgoingBuffer, lastChainEndMs - frameMs, format)
                 if (frames.isEmpty()) {
                     result.skipped = "outgoing buffer held no mixed incoming audio"
+                    armMaskRamp(mainLevel)
+                    builderHandledGain = true
                     return null
                 }
                 val endMs = frames.last().timecode + frameMs
@@ -902,6 +910,8 @@ internal class CrossfadeEngine(
                 val source = sourceMap.sourceAt(mappedSample)
                 if (source == null) {
                     result.skipped = "buffered audio ends outside the recorded source map"
+                    armMaskRamp(mainLevel)
+                    builderHandledGain = true
                     return null
                 }
                 val duration = handoff.clone.duration
@@ -910,8 +920,10 @@ internal class CrossfadeEngine(
                 }
                 // Runs before the clone's executor exists: this becomes its initial seek.
                 handoff.clone.position = positionMs
+                host.syncChainPos(positionMs)
                 // The seam is continuous; the mask ramp would only dip it.
                 deck.mainGain.setNow(mainLevel)
+                builderHandledGain = true
                 result.skipped = null
                 result.frames = frames.size
                 result.bridgeMs = frames.size * frameMs
@@ -937,6 +949,9 @@ internal class CrossfadeEngine(
             }
         }
         HandoffBridge.withPrefix(builder) { mainPlayer.play(handoff.clone) }
+        if (!builderHandledGain && result.skipped != null) {
+            armMaskRamp(mainLevel)
+        }
         if (result.skipped == null) {
             log.debug(
                 "handoff bridge on guild {}: {}ms of mixed audio covers the clone's start (built in {}us)",

@@ -182,6 +182,9 @@ class SiphonQueue(
     /** Decoded-but-not-yet-mixed audio, in samples per channel. */
     val pendingSamples: Int get() = synchronized(lock) { queuedSamples }
 
+    /** Maximum samples per channel retained before dropping the oldest audio. */
+    val capacitySamples: Int get() = maxSamples
+
     companion object {
         /** 8s at 48kHz: comfortably above a default 5s frame-buffer prefill. */
         const val DEFAULT_MAX_SAMPLES: Int = 8000 * 48

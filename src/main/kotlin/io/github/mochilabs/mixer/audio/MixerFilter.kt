@@ -417,7 +417,7 @@ class MixerFilter(
     // Lavaplayer itself; forwarding them here would double-call downstream.
     override fun seekPerformed(requestedTime: Long, providedTime: Long) {
         recentMain.reset()
-        if (providedTime >= 0) mixerProvider()?.syncChainPos(providedTime)
+        if (providedTime >= 0) mixerProvider()?.syncChainPosFromFilter(providedTime, feederId)
     }
 
     override fun flush() = Unit

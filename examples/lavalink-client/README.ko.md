@@ -51,9 +51,16 @@ curl -sS \
 	"protocolVersion": 2,
 	"version": "1.2.3",
 	"incomingStartPositionSupported": true,
-	"outgoingEndPositionSupported": true
+	"outgoingEndPositionSupported": true,
+	"keyDetectionSupported": true,
+	"nativeLoaded": true,
+	"nativeAbiVersion": 2,
+	"nativeFeatures": 7,
+	"nativeFallbackReason": null
 }
 ```
+
+`native*` 필드는 서버의 선택적 Rust 가속 상태를 보여 주는 진단 정보입니다. `nativeLoaded`가 `false`여도 모든 기능은 Kotlin 구현으로 동작하므로 봇이 분기할 필요는 없습니다.
 
 `1.2.3`은 형식 예시이며 현재 릴리스 번호를 뜻하지 않습니다. 노드가 여러 개라면 각 노드에서 기능을 확인합니다. 트랙이 재생되는 노드와 다른 노드에 장전 요청을 보내면 해당 플레이어를 제어할 수 없습니다.
 

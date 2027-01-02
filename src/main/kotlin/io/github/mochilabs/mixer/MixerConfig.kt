@@ -88,7 +88,7 @@ class MixerConfig {
 
     /** Master switch for loading the optional Rust `mixer_native` library at startup. */
     var nativeEnabled: Boolean = true
-    /** Phase-gated opt-in flags; each flips to `true` only after its parity gate passes. */
+    /** Per-module switches; a module that is off uses its Kotlin/lavadsp implementation. */
     var nativeSpatialEnabled: Boolean = true
     var nativeAnalysisEnabled: Boolean = true
     var nativeTimescaleEnabled: Boolean = true

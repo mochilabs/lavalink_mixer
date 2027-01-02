@@ -21,7 +21,7 @@ A Kotlin plugin for [Lavalink v4](https://github.com/lavalink-devs/Lavalink) tha
 - Sequential or parallel announcement audio with music ducking and stereo-channel selection.
 - Protocol v2 queue coordination with epochs and idempotency keys.
 
-The plugin requires no Lavalink source changes. Analysis runs in Kotlin/JVM on a separate decoder. Tempo stretching uses the host's `lavadsp` native support and falls back to unstretched PCM if native processing fails. Lavalink, Lavaplayer, and lavadsp are supplied by the server.
+The plugin requires no Lavalink source changes. Analysis runs in Kotlin/JVM on a separate decoder. Tempo stretching uses the host's `lavadsp` native support and falls back to unstretched PCM if native processing fails. Release JARs also bundle an optional Rust library for Linux (x86-64, ARM64) and Windows (x86-64) that takes over spatial audio, analysis, and tempo stretching; other platforms keep the implementations above. Lavalink, Lavaplayer, and lavadsp are supplied by the server.
 
 ## Documentation
 
@@ -127,6 +127,12 @@ mixer:
 
   # Shared analysis worker pool
   analysisThreads: 2
+
+  # Optional Rust acceleration (bundled for Linux and Windows; otherwise Kotlin/lavadsp is used)
+  nativeEnabled: true
+  nativeSpatialEnabled: true
+  nativeAnalysisEnabled: true
+  nativeTimescaleEnabled: true
 ```
 
 `PATCH /mixer/{guildId}` overrides the per-guild settings listed in the [API tables](#rest-api). Worker count, ducking-ramp duration, the parallel-overlay limit, initial fade-in, and the tempo-analysis tuning values (`bpmScanMs`, `maxTempoChange`, `beatmatchMinConfidence`) have no REST setter. `analysisThreads` is clamped to 1–8, and `maxParallelOverlays` to 1–16.

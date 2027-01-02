@@ -11,7 +11,8 @@ queue from server events.
 
 Copy `lavalink_mixer-<version>.jar` into Lavalink's `plugins/` directory and restart
 the server. Verify the plugin responds to `GET /mixer/info` with Lavalink's
-`Authorization` header.
+`Authorization` header. Its `native*` fields are diagnostics for the optional Rust
+acceleration; every feature works without it, so clients need not branch on them.
 
 Optional server defaults in `application.yml`:
 

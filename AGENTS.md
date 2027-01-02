@@ -33,6 +33,8 @@ package, `io.github.mochilabs.mixer`. Preserve that convention when adding files
 - `protocol/`: REST requests, epoch checks, idempotency, and ordered control actions.
 - `audio/`: PCM mixing, queues, gain ramps, tempo stretching, the secondary deck, feeder election, and binaural spatial audio (`SpatialProcessor.kt`, `FocusStage.kt`, `Hrir*.kt`, `HrtfLibrary.kt`).
 - `analysis/`: analysis scheduling, isolated decoding, caches, silence, loudness, and beat grids.
+- `native/`: loading of the optional Rust library, JNI bridges, handle lifetime, and its logging (`NativeLog.kt`). Kotlin or lavadsp implementations remain the fallback for everything it accelerates.
+- `mixer-native/` (repository root): the Rust crate behind those bridges: `spatial/`, `analysis/`, `timescale/`, and the JNI safety layer in `ffi.rs`. Change `ABI_VERSION` in `lib.rs` and `NativeBridge.kt` together.
 - `MixerConfig.kt`: startup defaults bound under `mixer:` in Lavalink configuration.
 - `src/test/kotlin/io/github/mochilabs/mixer/`: unit and local audio integration tests.
 

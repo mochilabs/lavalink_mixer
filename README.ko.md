@@ -21,7 +21,7 @@
 - 음악 덕킹과 좌우 채널 선택을 지원하는 순차·병렬 공지 오디오.
 - 에포크와 멱등성 키를 사용하는 프로토콜 v2 큐 제어.
 
-Lavalink 소스를 수정할 필요가 없습니다. 분석은 별도 디코더에서 Kotlin/JVM 코드로 수행합니다. 템포 조절은 서버가 제공하는 `lavadsp` 네이티브 기능을 사용하며, 네이티브 처리에 실패하면 속도를 조절하지 않은 PCM으로 폴백합니다. Lavalink, Lavaplayer, lavadsp는 서버에서 제공해야 합니다.
+Lavalink 소스를 수정할 필요가 없습니다. 분석은 별도 디코더에서 Kotlin/JVM 코드로 수행합니다. 템포 조절은 서버가 제공하는 `lavadsp` 네이티브 기능을 사용하며, 네이티브 처리에 실패하면 속도를 조절하지 않은 PCM으로 폴백합니다. 릴리스 JAR에는 리눅스(x86-64, ARM64)와 윈도우(x86-64)용 선택적 Rust 라이브러리도 들어 있어 공간음향·분석·템포 조절을 대신 처리합니다. 그 밖의 플랫폼에서는 앞의 구현을 그대로 사용합니다. Lavalink, Lavaplayer, lavadsp는 서버에서 제공해야 합니다.
 
 ## 관련 문서
 
@@ -126,6 +126,12 @@ mixer:
 
   # 공용 분석 워커 풀
   analysisThreads: 2
+
+  # 선택적 Rust 가속(리눅스·윈도우용 포함, 그 외에는 Kotlin/lavadsp 사용)
+  nativeEnabled: true
+  nativeSpatialEnabled: true
+  nativeAnalysisEnabled: true
+  nativeTimescaleEnabled: true
 ```
 
 [API 표](#rest-api)에 있는 설정은 `PATCH /mixer/{guildId}`로 길드별 변경할 수 있습니다. 워커 수, 덕킹 램프 시간, 병렬 오버레이 상한, 최초 페이드인, 템포 분석 튜닝값(`bpmScanMs`, `maxTempoChange`, `beatmatchMinConfidence`)에는 REST 설정 API가 없습니다. `analysisThreads`는 1–8, `maxParallelOverlays`는 1–16으로 제한됩니다.

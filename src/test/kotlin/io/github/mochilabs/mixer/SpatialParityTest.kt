@@ -382,7 +382,7 @@ class SpatialParityTest {
             }
 
             // Verify GuildMixer.destroy() closes spatial cleanly.
-            val gm = GuildMixer(4242L, manager, MixerConfig(), Executors.newSingleThreadExecutor())
+            val gm = GuildMixer(4242L, manager, MixerConfig(), pool)
             gm.updateSpatial(true, 0.7f, HrtfLibrary.Selection("focus", FocusPreset.FOCUS), true)
             gm.spatial.process(arrayOf(FloatArray(960) { 0.1f }, FloatArray(960) { 0.1f }), 0, 960, null)
             gm.destroy()

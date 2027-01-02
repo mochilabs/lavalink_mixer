@@ -266,11 +266,17 @@ the mask ramp. Without a bridge (unseekable clone, no local outgoing buffer,
 nothing buffered) the handoff seeks to the consumed source position and masks
 as before.
 
-The bridge only exists if the outgoing decoder was still mixing after the
-handoff point. A crossfade that ends at the physical file end leaves nothing
-buffered, so when the incoming track is not a local file, planning ends the
-window at least `handoffBridgeMs` (default 1500) before the outgoing duration.
-Frame timecodes count samples after the main filter chain. A downstream filter
+The bridge only exists if the outgoing decoder was still mixing ahead of
+playback. For remote incoming tracks, `decidePollLocked` hands off once the
+crossfade is audible and the decoder has finished mixing through the fade end
+(`chainPos >= xfadeEndSample`), turning the entire buffered crossfade plus any
+post-fade headroom into the bridge. `bridgeSafeEndLocked` reserves only the
+remainder `maxOf(500ms, minOf(handoffBridgeMs, frameBufferDuration - 500ms) - crossfadeMs)`
+before the outgoing duration (default `handoffBridgeMs = 3500`; `0` disables
+the bridge and early handoff). Local files keep audible-position handoff.
+Unseekable incoming tracks fall back to gapless advance (`incoming_unseekable`).
+Frame timecodes count samples after the main filter chain; `CrossfadeEngine`
+clamps retimed prefix timecodes to `>= 0`. A downstream filter
 that changes the sample rate, such as Lavalink's timescale, shifts the mapping
 and can misplace the seam by a few tens of milliseconds.
 
@@ -407,9 +413,12 @@ mutation. State changes, player mutation, PCM consumption, and event delivery
 are separate steps. `ARMED` is not an additional audio player or an analysis state.
 
 `checkJitWindow()` requests the next track when the known duration has at most
-`crossfadeMs + 7000` ms remaining, or `crossfadeMs + min(2 * bpmScanMs + 7000, 120000)`
-ms in automix mode. This reserves time for
-head and tail scans. Short tracks receive a 500 ms settle delay.
+`crossfadeMs + 7000` ms remaining in simple mode, or
+`crossfadeMs + automixPrefetchLeadMs` (default `20000` ms) in automix mode.
+Single-pass analysis decodes faster than realtime, so this replaces the old
+`2 * bpmScanMs + 7000` formula. Tracks shorter than that window wait until
+`min(15000, duration / 3, duration - crossfadeMs - 2000)` ms has elapsed
+(with a 500 ms settle delay only when firing below 500 ms).
 The reset grace window can delay dispatch further. Sequence checks suppress
 duplicate notifications and notifications for replaced tracks.
 
@@ -533,8 +542,9 @@ protocol-v2 compatibility while the one-line `crossfade` log reports the active
 Gapless advance to the queued next track is not a mode; it always runs. `planCrossfadeLocked`
 returns a plain `TrimTransition` window in simple mode and `planAutomixLocked` in automix mode:
 
-1. The adaptive planner (or a plain window when the incoming track is missing, unseekable, or
-   starts outside the analysed head) decides window, tempo sync, handoff, and recovery.
+1. The adaptive planner (or a plain window when the incoming track is missing or
+   starts outside the analysed head; unseekable incoming tracks fall back to
+   gapless advance) decides window, tempo sync, handoff, and recovery.
    Its recipes carry `fadeSamples`, the two-track fade, which is shorter than `totalSamples`
    by the incoming-only recovery.
 2. `DOWNBEAT_CUT` keeps its recipe and reports `reportedAxes = fadeInCutOut / quickBassCut /

@@ -35,6 +35,7 @@ mixer:
   spatialIntensity: 0.7
   spatialHrtf: aura
   spatialHrtfDir: hrtf
+  automixPrefetchLeadMs: 20000
   bpmScanMs: 30000
   keyDetectionEnabled: false
   keyScanMs: 30000
@@ -128,8 +129,11 @@ Forward raw Lavalink WebSocket messages to the bot's event handler. On
 `MixerNeedNextTrackEvent`, choose the current next item and POST
 `/mixer/queue/arm` to that node. The request's `encodedTrack` must be the exact
 Lavalink-encoded track. If the bot queue is empty, send `isEmpty: true`.
-The event fires at `crossfadeMs + 7000ms` remaining, or at
-`crossfadeMs + min(2 * bpmScanMs + 7000ms, 120000ms)` in automix mode. This gives the server time to scan both tracks.
+The event fires at `crossfadeMs + 7000ms` remaining in simple mode, or at
+`crossfadeMs + automixPrefetchLeadMs` (default `20000ms`) in automix mode.
+Tracks shorter than that window wait until
+`min(15000ms, duration / 3, duration - crossfadeMs - 2000ms)` has elapsed
+before requesting the next track.
 
 ```http
 POST /mixer/queue/arm
@@ -182,7 +186,13 @@ server's epoch baseline. Follow `409` conflicts using the server's
 - **Announcements**: POST `/mixer/announce`; DELETE
   `/mixer/announce/queue?guildId=...` clears waiting items; POST
   `/mixer/announce/cancel` stops the active sequential overlay. Sequential overlays duck
-  music; `mode: "parallel"` uses an isolated overlay player.
+  music; `mode: "parallel"` uses an isolated overlay player. On an idle player,
+  the plugin runs an internal silent carrier (`identifier: "lavalink-mixer:idle-carrier"`,
+  `uri: "mixer://idle-carrier"`, reported as `idleCarrierActive: true` in
+  `/mixer/state`) so the filter chain stays active. Ignore its
+  `TrackStartEvent`/`TrackEndEvent` (`reason: "stopped"`), treat it as idle, and
+  call `play()` or `/mixer/queue/override` (`PLAY_NOW`) immediately when a user
+  queues a track — active announcements continue over the ducked new track.
 - **Diagnostics**: GET `/mixer/state?guildId=...` for queue, transition,
   feature, and analysis state. POST `/mixer/analyze` optionally warms analysis
   caches; it never arms a track or replaces normal queue handling.

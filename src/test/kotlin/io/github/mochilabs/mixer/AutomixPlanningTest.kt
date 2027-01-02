@@ -189,4 +189,27 @@ class AutomixPlanningTest {
             assertTrue(!f.mixer.automixActive)
         }
     }
+
+    @Test
+    fun `unseekable incoming track falls back to gapless advance`() {
+        val unseekable = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(AudioTrack::class.java)) { proxy, method, args ->
+            when (method.name) {
+                "getInfo" -> AudioTrackInfo("stream", "stream", Long.MAX_VALUE, "stream-id", true, "stream", null, null)
+                "getIdentifier" -> "stream-id"
+                "getDuration" -> Long.MAX_VALUE
+                "getPosition" -> 0L
+                "isSeekable" -> false
+                "hashCode" -> System.identityHashCode(proxy)
+                "equals" -> proxy === args?.get(0)
+                else -> null
+            }
+        } as AudioTrack
+        for (mode in listOf(CrossfadeMode.SIMPLE, CrossfadeMode.AUTOMIX)) {
+            Fixture(mode).use { f ->
+                assertNull(f.plan(FakeTrack().track, unseekable), "$mode must fall back to gapless for unseekable incoming tracks")
+                assertEquals("preserve", f.mixer.transitionStatus.kind)
+                assertEquals("incoming_unseekable", f.mixer.transitionStatus.reason)
+            }
+        }
+    }
 }

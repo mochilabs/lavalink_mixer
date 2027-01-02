@@ -282,7 +282,7 @@ internal class ProtocolController(
                     val pos = core.safePosition(playing)
                     val dur = playing.duration
                     val tWindow = core.crossfadeMs + core.prefetchLeadMs
-                    if (dur > 0 && (dur - pos <= tWindow || dur <= tWindow)) {
+                    if (isInsideJitWindow(pos, dur, tWindow)) {
                         refired = true
                         val refireSeq = advanceSeq.get()
                         val requestGeneration = needNextRequestGeneration
@@ -445,7 +445,7 @@ internal class ProtocolController(
         val duration = playing.duration
         val tWindow = core.crossfadeMs + core.prefetchLeadMs
 
-        if (duration > 0 && (duration - pos <= tWindow || duration <= tWindow)) {
+        if (isInsideJitWindow(pos, duration, tWindow)) {
             val waitForWindowMs: Long
             val requestGeneration: Long
             synchronized(core.lock) {
@@ -455,7 +455,7 @@ internal class ProtocolController(
                 val now = System.currentTimeMillis()
                 waitForWindowMs = if (now < gate.windowOpenAt) gate.windowOpenAt - now + 20L else 0L
             }
-            val baseDelayMs = if (duration <= tWindow) 500L else 0L
+            val baseDelayMs = if (duration <= tWindow && pos < 500L) 500L else 0L
             val delayMs = maxOf(baseDelayMs, waitForWindowMs)
             val fireTask: () -> Unit = {
                 val still = synchronized(core.lock) {
@@ -481,6 +481,16 @@ internal class ProtocolController(
                 executeAction(fireTask)
             }
         }
+    }
+
+    private fun isInsideJitWindow(pos: Long, duration: Long, tWindow: Long): Boolean {
+        if (duration <= 0L) return false
+        if (duration <= tWindow) {
+            val beforeFadeMs = (duration - core.crossfadeMs - 2_000L).coerceAtLeast(0L)
+            val minElapsedMs = minOf(SHORT_TRACK_MIN_ELAPSED_MS, duration / 3L, beforeFadeMs)
+            return pos >= minElapsedMs
+        }
+        return duration - pos <= tWindow
     }
 
     private fun sendNeedNext(remainingMs: Long, currentTrack: AudioTrack) {
@@ -526,5 +536,6 @@ internal class ProtocolController(
 
     private companion object {
         private val log = LoggerFactory.getLogger(ProtocolController::class.java)
+        private const val SHORT_TRACK_MIN_ELAPSED_MS = 15_000L
     }
 }

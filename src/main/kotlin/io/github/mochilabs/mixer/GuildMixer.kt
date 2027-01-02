@@ -167,6 +167,7 @@ class GuildMixer(
     var crossfadeMode: CrossfadeMode by settings::crossfadeMode
     /** Automix needs tempo analysis, so each preloaded track decodes one extra window while it is on. */
     val automixActive: Boolean get() = settings.automixActive
+    var automixPrefetchLeadMs: Long by settings::automixPrefetchLeadMs
     var bpmScanMs: Long by settings::bpmScanMs
     var keyDetectionEnabled: Boolean by settings::keyDetectionEnabled
     var keyScanMs: Long by settings::keyScanMs
@@ -182,9 +183,7 @@ class GuildMixer(
         override val mainPlayer: IPlayer? get() = main
         override val playingTrack: AudioTrack? get() = mainTrack()
         override val crossfadeMs: Long get() = this@GuildMixer.crossfadeMs
-        override val prefetchLeadMs: Long get() = if (automixActive) {
-            (bpmScanMs * 2 + 7000L).coerceAtMost(120_000L)
-        } else 7000L
+        override val prefetchLeadMs: Long get() = if (automixActive) settings.automixPrefetchLeadMs else 7000L
         override val isXfadeActive: Boolean get() = crossfade.xfadeActive
         override val isOverlayActive: Boolean get() = overlays.overlayActive
 
@@ -459,6 +458,9 @@ class GuildMixer(
             if (snap == null) {
                 // Masked handoff start: doHandoff already carried the sub's
                 // normalization gain over for this track; do not reset it.
+                // Re-sync chainPos immediately so a subsequent handoff bridge
+                // doesn't observe the outgoing track's end before seekPerformed.
+                syncChainPos(safePosition(track))
                 return
             }
             // Track-level normalization toward targetLufs. A track whose loudness
@@ -746,9 +748,15 @@ class GuildMixer(
      * Lavaplayer has no compare-and-stop, so the identity check below leaves a
      * microsecond window in which a bot track started right now would be stopped.
      */
-    private fun stopIdleCarrier(reason: String) {
+    private fun stopIdleCarrier(reason: String, force: Boolean = false) {
         synchronized(playerMutationLock) {
-            val player = synchronized(lock) { main?.audioPlayer } ?: return
+            val player = synchronized(lock) {
+                if (!force && (overlays.overlayActive || overlays.hasParallelLocked || overlays.queueHasWorkLocked)) {
+                    idleCarrierIdleSinceMs = 0L
+                    return
+                }
+                main?.audioPlayer
+            } ?: return
             if (!SilenceAudioTrack.isCarrier(player.playingTrack)) return
             try {
                 player.stopTrack()
@@ -1106,27 +1114,42 @@ class GuildMixer(
             // The armed window is in the replaced track's coordinates; firing
             // it now would swap this track for the fading-in sub track.
             return PollAction.AbortXfade("armed main track no longer playing")
-        } else if (crossfade.xfadeActive && crossfade.xfadeHandoffMs >= 0 && pos >= crossfade.xfadeHandoffMs) {
-            // `FINISHED` occurs at the physical file end. Switch at the
-            // audible end instead, so detected trailing silence is gone.
+        } else if (crossfade.xfadeActive && crossfade.xfadeHandoffMs >= 0 && shouldHandoffLocked(pos)) {
+            // Remote sources hand off once the decoder finishes mixing the
+            // crossfade so the full outgoing frame buffer bridges clone open/seek.
+            // Local files stay on audible position.
             return PollAction.Handoff
         } else {
             return PollAction.None
         }
     }
 
+    private fun shouldHandoffLocked(pos: Long): Boolean {
+        if (pos >= crossfade.xfadeHandoffMs) return true
+        if (handoffBridgeMs <= 0L) return false
+        val subTrack = deck.track ?: return false
+        if (isLocalSource(subTrack) || !subTrack.isSeekable) return false
+        val startSample = crossfade.xfadeStartSample
+        val endSample = crossfade.xfadeEndSample
+        if (startSample < 0L || endSample < 0L) return false
+        val startMs = startSample * 1000L / SAMPLE_RATE
+        return pos >= startMs && chainPos.get() >= endSample && crossfade.lastRecordedBridgeSample() >= endSample
+    }
+
     /**
-     * Ends the crossfade early enough that the outgoing decoder is still
-     * running at the handoff: only output it mixes after the handoff point
-     * can bridge the clone's start (see [HandoffBridge]). A handoff at the
-     * physical file end leaves nothing buffered, and a remote incoming
-     * source is then heard as a gap while it opens. Local files open in
-     * microseconds and keep the full window.
+     * Reserves post-fade outgoing headroom when a remote incoming track's
+     * crossfade is shorter than [handoffBridgeMs]. With decode-side handoff,
+     * the buffered crossfade frames themselves cover clone open/seek, so only
+     * the remainder (at least 500ms) needs to stay before the outgoing EOF.
+     * Local files open in microseconds and keep the full window.
      */
     private fun bridgeSafeEndLocked(contentEnd: Long, duration: Long, incoming: AudioTrack?): Long {
         val headroom = handoffBridgeMs
         if (headroom <= 0L || incoming == null || isLocalSource(incoming)) return contentEnd
-        val latest = duration - headroom
+        val maxBridge = (deck.frameBufferDurationMs() - 500).coerceAtLeast(0).toLong()
+        val targetBridge = minOf(headroom, maxBridge)
+        val postFadeHeadroom = maxOf(500L, targetBridge - crossfadeMs)
+        val latest = duration - postFadeHeadroom
         if (latest <= 0L) return contentEnd
         return minOf(contentEnd, latest)
     }
@@ -1145,6 +1168,10 @@ class GuildMixer(
         }
         if (!outgoingTrack.isSeekable || !crossfadeEnabled) {
             transitionStatus = TransitionStatus("preserve", "crossfade_unavailable")
+            return null
+        }
+        if (incomingTrack != null && !incomingTrack.isSeekable) {
+            transitionStatus = TransitionStatus("preserve", "incoming_unseekable")
             return null
         }
         if (crossfadeMode != CrossfadeMode.AUTOMIX) {
@@ -1170,7 +1197,6 @@ class GuildMixer(
         val inFeatures = inId?.let { AnalysisCaches.featuresHead[it] }
         val windowReason = when {
             incomingTrack == null -> "missing_incoming_track"
-            !incomingTrack.isSeekable -> "incoming_unseekable"
             protocol.armedStartPositionMs > 0L &&
                 (inFeatures == null || protocol.armedStartPositionMs >= inFeatures.windowEndMs - 500L) ->
                 "incoming_start_outside_analysis"
@@ -1411,7 +1437,7 @@ class GuildMixer(
                 log.warn("parallel overlay destroy failed on guild {}", guildId, e)
             }
         }
-        stopIdleCarrier("mixer destroyed")
+        stopIdleCarrier("mixer destroyed", force = true)
         protocol.shutdown()
         return true
     }

@@ -48,14 +48,18 @@ class IdleAnnounceTest {
     fun `sequential announcement is audible on an idle main player and the carrier is cleaned up`() {
         withRig(guildId = 71L) { rig ->
             val file = toneFile("mixer-idle-seq", 440.0, 1)
+            val rest = MixerRestHandler(rig.plugin)
             try {
+                assertFalse(rest.state(71L).body!!.idleCarrierActive)
                 rig.plugin.announce(71L, file.absolutePath, null, 0.2f)
                 assertTrue(waitUntil(5_000) { rig.mixer.isIdleCarrierActive() }, "the carrier never started")
+                assertTrue(rest.state(71L).body!!.idleCarrierActive, "MixerState must expose idleCarrierActive=true while carrier plays")
                 assertNull(rig.mixer.mainTrack(), "the carrier must not look like bot playback")
                 assertTrue(waitUntil(5_000) { rig.socket.messagesOfType("announceStart").size == 1 }, "announceStart missing")
                 assertTrue(waitUntil(10_000) { rig.socket.messagesOfType("announceEnd").size == 1 }, "announceEnd missing")
                 assertTrue(rig.leftPeak.get() > 3000 && rig.rightPeak.get() > 3000, "announcement was not audible (L=${rig.leftPeak.get()} R=${rig.rightPeak.get()})")
                 assertTrue(waitUntil(5_000) { rig.player.playingTrack == null }, "the carrier was not cleaned up")
+                assertFalse(rest.state(71L).body!!.idleCarrierActive)
                 assertFalse(rig.mixer.isOverlayActive())
                 assertEquals(1, rig.events.count { it.startsWith("start:${SilenceAudioTrack.IDENTIFIER}") })
                 assertEquals(listOf("end:${SilenceAudioTrack.IDENTIFIER}:STOPPED"), rig.events.filter { it.startsWith("end:") })

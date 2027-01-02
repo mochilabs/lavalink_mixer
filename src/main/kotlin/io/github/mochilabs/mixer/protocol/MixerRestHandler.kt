@@ -193,6 +193,8 @@ data class MixerState(
     val guildId: String,
     val hasNext: Boolean,
     val overlayActive: Boolean,
+    /** True while the internal silent carrier (`lavalink-mixer:idle-carrier`) keeps the filter chain alive for idle announcements. */
+    val idleCarrierActive: Boolean,
     val crossfadeActive: Boolean,
     val crossfadeEnabled: Boolean,
     val crossfadeMs: Long,
@@ -410,6 +412,7 @@ class MixerRestHandler(private val plugin: MixerPlugin) {
                 guildId = raw,
                 hasNext = mixer.hasNext(),
                 overlayActive = mixer.isOverlayActive(),
+                idleCarrierActive = mixer.isIdleCarrierActive(),
                 crossfadeActive = mixer.isXfadeActive(),
                 crossfadeEnabled = mixer.crossfadeEnabled,
                 crossfadeMs = mixer.crossfadeMs,

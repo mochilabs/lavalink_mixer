@@ -223,6 +223,10 @@ internal class HandoffSourceMap(capacity: Int = 1024) {
     private var size = 0
     private var frozen = false
 
+    fun lastRecordedChainEnd(): Long = synchronized(lock) {
+        if (size == 0) -1L else chainEnds[(head + size - 1) % chainEnds.size]
+    }
+
     fun record(chainEnd: Long, sourceMilliSamples: Long): Unit = synchronized(lock) {
         if (frozen) return
         if (size > 0 && chainEnd <= chainEnds[(head + size - 1) % chainEnds.size]) {

@@ -8,6 +8,11 @@ on:
   workflow_call:
   workflow_dispatch:
 
+# A new commit on a PR replaces its running build. Other runs (main, releases) never cancel each other.
+concurrency:
+  group: native-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   linux-x86-64:
     runs-on: ubuntu-22.04

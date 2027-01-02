@@ -2,7 +2,8 @@ name: Build
 
 on:
   push:
-    branches: ['**']
+    # Branches are built through their pull request.
+    branches: [main]
     paths-ignore:
       - '**.md'
       - 'display.html'
@@ -21,6 +22,11 @@ on:
         required: false
         type: boolean
         default: false
+
+# A new commit on a PR replaces its running build. Other runs (main, releases) never cancel each other.
+concurrency:
+  group: build-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 jobs:
   build:

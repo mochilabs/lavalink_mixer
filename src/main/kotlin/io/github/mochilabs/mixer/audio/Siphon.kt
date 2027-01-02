@@ -35,7 +35,7 @@ class SiphonQueue(
 
     private data class Frame(
         val channels: Array<FloatArray>,
-        val sourceSpeed: Double,
+        val totalSourceMilliSamples: Long,
         var offset: Int = 0,
     )
 
@@ -51,9 +51,15 @@ class SiphonQueue(
 
     fun push(input: Array<FloatArray>, offset: Int, length: Int, sourceSpeed: Double = 1.0) {
         if (length <= 0) return
+        pushExact(input, offset, length, (length * sourceSpeed * 1000.0).roundToLong())
+    }
+
+    /** [sourceMilliSamples] is signed: a stretcher splicing backward replays source audio. */
+    fun pushExact(input: Array<FloatArray>, offset: Int, length: Int, sourceMilliSamples: Long) {
+        if (length <= 0) return
         val copy = Array(input.size) { c -> input[c].copyOfRange(offset, offset + length) }
         synchronized(lock) {
-            deque.addLast(Frame(copy, sourceSpeed))
+            deque.addLast(Frame(copy, sourceMilliSamples))
             queuedSamples += length
             while ((deque.size > maxFrames || queuedSamples > maxSamples) && deque.isNotEmpty()) {
                 val head = deque.removeFirst()
@@ -104,9 +110,14 @@ class SiphonQueue(
             PositionedRead(taken, sourceCursorMilliSamples, outputCursor)
         }
 
-    private fun sourceProgress(frame: Frame, samples: Int): Long =
-        ((frame.offset + samples) * frame.sourceSpeed * 1000).roundToLong() -
-            (frame.offset * frame.sourceSpeed * 1000).roundToLong()
+    private fun sourceProgress(frame: Frame, samples: Int): Long {
+        val totalLen = frame.channels[0].size.toLong()
+        if (totalLen <= 0L) return 0L
+        // Progress can be negative (backward splice); plain `/` would round it the other way.
+        val endMilli = Math.floorDiv((frame.offset + samples).toLong() * frame.totalSourceMilliSamples + totalLen / 2L, totalLen)
+        val startMilli = Math.floorDiv(frame.offset.toLong() * frame.totalSourceMilliSamples + totalLen / 2L, totalLen)
+        return endMilli - startMilli
+    }
 
     private fun read(samples: Int, channels: Int, out: Array<FloatArray>?): Read {
         var remaining = samples
@@ -202,6 +213,11 @@ class SiphonFilter(
         downstream?.process(input, offset, length)
     }
 
+    internal fun processExact(input: Array<FloatArray>, offset: Int, length: Int, exactSourceMilliSamples: Long) {
+        for (queue in taps) queue.pushExact(input, offset, length, exactSourceMilliSamples)
+        downstream?.process(input, offset, length)
+    }
+
     override fun seekPerformed(requestedTime: Long, providedTime: Long) {
         for (queue in taps) queue.markSeekPerformed()
     }
@@ -214,6 +230,8 @@ class SiphonFilter(
 class SiphonFactory(
     primary: SiphonQueue,
     private val enableTimescale: Boolean = false,
+    private val nativeEnabled: Boolean = true,
+    private val nativeTimescaleEnabled: Boolean = true,
     private val timescaleFactory: ((FloatPcmAudioFilter, Int, Int) -> FloatPcmAudioFilter)? = null,
 ) : PcmFilterFactory {
     private val taps = java.util.concurrent.CopyOnWriteArrayList<SiphonQueue>(listOf(primary))
@@ -277,11 +295,15 @@ class SiphonFactory(
         }
         lateinit var stretcher: TempoStretcher
         val siphonFilter = SiphonFilter(taps.toList(), output) { stretcher.outputSourceSpeed }
-        stretcher = if (timescaleFactory != null) {
-            TempoStretcher(siphonFilter, format.channelCount, format.sampleRate, targetSpeed, timescaleFactory)
-        } else {
-            TempoStretcher(siphonFilter, format.channelCount, format.sampleRate, targetSpeed)
-        }
+        stretcher = TempoStretcher(
+            siphonFilter,
+            format.channelCount,
+            format.sampleRate,
+            targetSpeed,
+            nativeEnabled = nativeEnabled,
+            nativeTimescaleEnabled = nativeTimescaleEnabled,
+            timescaleFactory = timescaleFactory,
+        )
         tempoEnvelope?.let { stretcher.configureTempo(it.initialRate, it.holdOutputSamples, it.recoveryOutputSamples) }
         currentStretcher = stretcher
         return mutableListOf(stretcher, siphonFilter)

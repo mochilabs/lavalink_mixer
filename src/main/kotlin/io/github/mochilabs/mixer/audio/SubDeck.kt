@@ -20,6 +20,8 @@ import java.nio.ByteBuffer
 internal class SubDeck(
     private val guildId: Long,
     private val playerManager: AudioPlayerManager,
+    private val nativeEnabled: Boolean = true,
+    private val nativeTimescaleEnabled: Boolean = true,
 ) {
     var player: AudioPlayer? = null
     var factory: SiphonFactory? = null
@@ -100,7 +102,12 @@ internal class SubDeck(
         var sub = player
         if (sub == null) {
             sub = playerManager.createPlayer()
-            val factory = SiphonFactory(siphon, enableTimescale = true)
+            val factory = SiphonFactory(
+                siphon,
+                enableTimescale = true,
+                nativeEnabled = nativeEnabled,
+                nativeTimescaleEnabled = nativeTimescaleEnabled,
+            )
             this.factory = factory
             sub.setFilterFactory(factory)
             sub.addListener(listener)

@@ -84,9 +84,10 @@ class TempoEnvelopeTest {
                 assertEquals(1.0, factory.effectiveSpeed)
                 val pcm = Array(2) { FloatArray(queue.pendingSamples) }
                 val first = queue.takeWithSource(96000, 2, pcm)
-                // Integral of constant hold plus symmetric smooth recovery.
+                // Integral of constant hold plus symmetric smooth recovery; phase-locked WSOLA
+                // quantizes to the nearest 440Hz cycle boundary (109.09 samples = 109,091 milli-samples).
                 val expected = (48000 * rate + 48000 * (rate + 1) / 2) * 1000
-                assertTrue(abs(first.sourceMilliSamples - expected) < 30000, "source mapping: ${first.sourceMilliSamples} vs $expected")
+                assertTrue(abs(first.sourceMilliSamples - expected) < 110000, "source mapping: ${first.sourceMilliSamples} vs $expected")
                 val remainder = Array(2) { FloatArray(queue.pendingSamples) }
                 val recovered = queue.takeWithSource(remainder[0].size, 2, remainder)
                 assertTrue(abs(recovered.sourceMilliSamples - recovered.outputSamples * 1000L) < 100, "unity tail source mapping")

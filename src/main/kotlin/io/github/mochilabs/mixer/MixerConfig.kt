@@ -85,4 +85,11 @@ class MixerConfig {
 
     /** Upper bound on simultaneous parallel (`mode=parallel`) TTS overlays per guild. */
     var maxParallelOverlays: Int = 4
+
+    /** Master switch for loading the optional Rust `mixer_native` library at startup. */
+    var nativeEnabled: Boolean = true
+    /** Per-module switches; a module that is off uses its Kotlin/lavadsp implementation. */
+    var nativeSpatialEnabled: Boolean = true
+    var nativeAnalysisEnabled: Boolean = true
+    var nativeTimescaleEnabled: Boolean = true
 }

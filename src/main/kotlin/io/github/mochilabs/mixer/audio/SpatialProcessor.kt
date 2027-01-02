@@ -1,6 +1,7 @@
 package io.github.mochilabs.mixer
 
 import com.sedmelluq.discord.lavaplayer.track.AudioTrack
+import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.math.abs
 import kotlin.math.sqrt
 
@@ -16,14 +17,25 @@ import kotlin.math.sqrt
  * Threading: [configure] belongs to the control side and only publishes volatile fields; [process] and the
  * renderer state belong to the audio thread of the elected feeder.
  */
-class SpatialProcessor(enabled: Boolean, intensity: Float, private var engine: SpatialEngine? = null, private var tone: Boolean = true) {
+class SpatialProcessor(
+    enabled: Boolean,
+    intensity: Float,
+    private var engine: SpatialEngine? = null,
+    private var tone: Boolean = true,
+    private val nativeEnabled: Boolean = true,
+    private val nativeSpatialEnabled: Boolean = true,
+    private val guildId: Long? = null,
+) : AutoCloseable {
     /** The stage to use. Created on first use, off the audio thread, so guilds that never enable it pay no memory. */
     @Volatile private var wanted: SpatialStage? = null
     @Volatile private var target = 0f
+    @Volatile private var closed = false
+    private val retired = ConcurrentLinkedQueue<SpatialStage>()
+    private val deferredRetire = ArrayList<SpatialStage>(4)
 
     // ---- audio-thread state ----
     /** The stage in use; it follows [wanted] once it has faded out. */
-    private var stage: SpatialStage? = null
+    @Volatile private var stage: SpatialStage? = null
     @Volatile private var level = 0f
     private var lastTrack: AudioTrack? = null
     private var lastRunNanos = 0L
@@ -43,6 +55,7 @@ class SpatialProcessor(enabled: Boolean, intensity: Float, private var engine: S
      * before the new one fades in.
      */
     fun use(next: SpatialEngine?, shapeTone: Boolean) {
+        if (closed) return
         // Only the focus presets have a tone stage; the others would restart for nothing.
         if (next === engine && (shapeTone == tone || next !is FocusPreset)) {
             tone = shapeTone
@@ -50,16 +63,24 @@ class SpatialProcessor(enabled: Boolean, intensity: Float, private var engine: S
         }
         engine = next
         tone = shapeTone
-        if (wanted != null) wanted = newStage()
+        if (wanted != null) {
+            val prev = wanted
+            wanted = newStage()
+            if (prev != null) retired.add(prev)
+        }
     }
 
-    private fun newStage(): SpatialStage = when (val e = engine) {
-        null -> SpatialRenderer()
-        is FocusPreset -> FocusStage(e, tone)
-        is HrirSet -> HrirStage(e)
+    private fun newStage(): SpatialStage {
+        val useNative = MixerNativeLoader.isSpatialAvailable(nativeEnabled, nativeSpatialEnabled)
+        return when (val e = engine) {
+            null -> SpatialRenderer()
+            is FocusPreset -> if (useNative) NativeFocusStage.createOrFallback(e, tone, guildId) else FocusStage(e, tone)
+            is HrirSet -> if (useNative) NativeHrirStage.createOrFallback(e, guildId) else HrirStage(e)
+        }
     }
 
     fun configure(enabled: Boolean, intensity: Float) {
+        if (closed) return
         val next = if (enabled) intensity.coerceIn(0f, 1f) else 0f
         if (next > 0f && wanted == null) wanted = newStage()
         target = next
@@ -67,8 +88,13 @@ class SpatialProcessor(enabled: Boolean, intensity: Float, private var engine: S
 
     /** Renders one stereo chunk in place. Changes of the target level ramp, so toggling never clicks. */
     fun process(audio: Array<FloatArray>, offset: Int, length: Int, currentTrack: AudioTrack?) {
+        if (closed) return
         val next = wanted ?: return
-        if (!running) stage = next
+        if (!running) {
+            val prevStage = stage
+            if (prevStage != null && prevStage !== next) retired.add(prevStage)
+            stage = next
+        }
         val r = stage ?: return
         val now = System.nanoTime()
         // Drop a room tail left over from an earlier track; a pause or a handoff keeps it.
@@ -94,8 +120,51 @@ class SpatialProcessor(enabled: Boolean, intensity: Float, private var engine: S
             from = to
             done += n
         }
-        if (from == 0f && goal == 0f) running = false
+        if (from == 0f && goal == 0f) {
+            running = false
+            if (r !== next) {
+                stage = null
+                retired.add(r)
+            }
+        }
         level = from
+        drainRetired(stage, wanted)
+    }
+
+    private fun drainRetired(keepA: SpatialStage?, keepB: SpatialStage?) {
+        if (retired.isEmpty() && deferredRetire.isEmpty()) return
+        var i = deferredRetire.size - 1
+        while (i >= 0) {
+            val s = deferredRetire[i]
+            if (s !== keepA && s !== keepB) {
+                deferredRetire.removeAt(i)
+                s.close()
+            }
+            i--
+        }
+        while (true) {
+            val s = retired.poll() ?: break
+            if (s !== keepA && s !== keepB) {
+                s.close()
+            } else if (!deferredRetire.contains(s)) {
+                deferredRetire.add(s)
+            }
+        }
+    }
+
+    override fun close() {
+        if (closed) return
+        closed = true
+        val w = wanted
+        wanted = null
+        val s = stage
+        stage = null
+        running = false
+        w?.close()
+        if (s != null && s !== w) s.close()
+        while (true) {
+            retired.poll()?.close() ?: break
+        }
     }
 
     companion object {
@@ -117,6 +186,8 @@ internal interface SpatialStage {
 
     /** Renders [n] samples (at most [SpatialRenderer.MAX_BLOCK]) in place, moving the level linearly [from] → [to]. */
     fun process(left: FloatArray, right: FloatArray, off: Int, n: Int, from: Float, to: Float)
+
+    fun close() {}
 }
 
 /**

@@ -55,7 +55,8 @@ Use these existing tests as starting points:
 | Loudness | `NormalizationGainTest`, `NormalizationBaselineTest`, `NormalizationIntegrationTest` |
 | BPM and beat matching | `RealFftTest`, `BpmDetectorTest`, `BpmPrecisionTest`, `BpmGridTest`, `BpmIntegrationTest`, `BpmOctaveTest`, `DownbeatDetectorTest`, `PhraseDetectionTest`, `BeatMatchIntegrationTest`, `BeatMatchOutputTest`, `TempoStretcherTest`, `LinkedTimescaleFilterTest`, `TempoEnvelopeTest`, `AdaptiveRecoveryIntegrationTest`, `AdaptiveRuntimeTest`, `AdaptiveTransitionRaceTest`, `TransitionFeaturesTest`, `AdaptiveTransitionPlannerTest`, `AutomixBoundaryMatrixTest`, `TransitionRecipeTest`, `TransitionMemoryTest`, `BassSwapIntegrationTest`, `CrossoverLR4Test` |
 | Automix axes, recipes, and effects | `AutomixRecipeBuilderTest`, `AutomixAxisSelectorTest`, `AutomixPlanningTest`, `Crossover3BandLR4Test`, `TransitionEffectsDspTest`, `TransitionEffectBusTest`, `MixerFilterAutomixTest`, `TransitionRecipeAutomixLookupTest` |
-| Spatial audio | `SpatialProcessorTest`, `FocusStageTest`, `HrirSpatialTest`, `MixerFilterTest` |
+| Spatial audio | `SpatialProcessorTest`, `FocusStageTest`, `HrirSpatialTest`, `SpatialParityTest`, `MixerFilterTest` |
+| Native library & lifecycle | `NativeHandleTest`, `MixerNativeLoaderTest`, `SpatialParityTest`, `AnalysisParityTest`, `NativeTimescaleParityTest` |
 | Simple-mode output stays bit-identical | `SimpleModeGoldenTest` (refresh `src/test/resources/golden/simple-mode.txt` only on purpose: `GOLDEN_UPDATE=1 ./gradlew test --tests '*SimpleModeGoldenTest'`) |
 
 Integration tests generate local WAV files and exercise Lavaplayer players.
@@ -170,6 +171,48 @@ redistribution. `processResources` filters only `.properties` files, because
 filtering would corrupt the WAV. `tools/capture_hrtf.py` measures a virtualizer
 for personal use.
 
+## Native DSP (`mixer-native`)
+
+Default `./gradlew build` works without Rust installed and falls back to the Kotlin/lavadsp implementations. Opt in to building and bundling the Rust `mixer-native` library with Gradle properties:
+
+```bash
+./gradlew build -PbuildNative=true
+./gradlew test -PbuildNative=true -PnativeTestHooks=true
+./gradlew cargoTest
+```
+
+| Property / Flag | Purpose |
+| --- | --- |
+| `-PbuildNative=true` (or `MIXER_BUILD_NATIVE=true`) | Runs `cargo build --release` for `mixer-native` and copies the output into `natives/<platform>/` |
+| `-PnativeTarget=<rust-triple>` | Overrides the Cargo target triple (default: host platform) |
+| `-PnativeResourcesDir=<dir>` | Uses a prebuilt `natives/` root directory (used by CI artifact packaging; default: `build/generated/resources`) |
+| `-PnativeTestHooks=true` | Enables Cargo feature `test-hooks` for JNI panic/lifecycle/bounds tests (never for releases) |
+| `-Dmixer.native.enabled=false` | Disables all native DSP paths and forces Kotlin/lavadsp fallback |
+| `-Dmixer.native.{spatial,analysis,timescale}.enabled=false` | Disables an individual native DSP module |
+
+Everything about the library is logged by `NativeLog` and starts with `mixer_native:`.
+
+| Level | What it reports |
+| --- | --- |
+| INFO | At startup: platform, ABI, SIMD level, then which implementation (`native` or `kotlin`, with the reason) each module uses |
+| WARN | The library could not be loaded, or an operation failed or repaired bad audio. Runtime warnings say what is used instead and appear at most once a minute per operation, with a count of those held back |
+| ERROR | A panic turned native DSP off for all guilds until Lavalink restarts |
+| DEBUG | Stage creation, load failure stack traces, and analyses too long for the native buffer |
+
+```yaml
+logging:
+  level:
+    io.github.mochilabs.mixer.NativeLog: DEBUG
+```
+
+Benchmark tasks (opt-in, run with `-PbuildNative=true` to compare native against Kotlin/lavadsp):
+
+```bash
+./gradlew spatialBenchmark -PbuildNative=true
+./gradlew analysisBenchmark -PbuildNative=true
+./gradlew timescaleBenchmark -PbuildNative=true
+```
+
 ## Maintain build and API metadata
 
 Version resolution uses `MIXER_VERSION`, then `-Pversion`, then an exact Git
@@ -184,7 +227,11 @@ If `MIXER_VERSION` is set, it takes precedence over the property.
 The Maven artifact ID is `mixer-plugin`; the local JAR basename follows
 the project name `lavalink_mixer`.
 
-CI build jobs use Java 17 and `./gradlew build`. Markdown-only changes are
+CI builds pull requests and pushes to `main`; a branch without a pull request is
+not built, and a new commit cancels the pull request's running build. Build jobs
+use Java 17, run the Rust unit tests, and run `./gradlew build -PbuildNative=true`. Changes under `mixer-native/` also build the
+Linux (x86-64, ARM64) and Windows (x86-64) libraries (`native.yml`); the ARM job
+runs the Rust tests there, because the NEON kernels are compiled out on x86. Markdown-only changes are
 excluded by the build workflow. Release workflows attach JARs to GitHub
 releases and publish the Maven artifact to GitHub Packages.
 

@@ -170,3 +170,15 @@ flowchart TD
 - **페이드 커브**: 플래너는 이퀄 파워 페이드 램프를 만들고, `GuildMixer`가 이를 길드의 `crossfadeCurve`로 바꿉니다(`TransitionRecipe.withFadeCurve`). 커브는 `CrossfadePlan.curve`에도 복사되어 레시피가 없는 경로(`CrossfadeEngine.applyFadeGains`)에서 사용됩니다. 커브는 계획 시점에 고정되므로 REST 변경이 진행 중인 페이드를 바꾸지 않습니다. 필터 스윕 램프는 선형을 유지합니다.
 - **전환 다양성 (`TransitionMemory`)**: 최근 길드 내 전환 전략 이력에 곱셈 페널티를 적용하고, 점수 차가 근소(`rank` 보너스 `< 0.10`, 명확한 우위 `>= 0.15` 미달)할 때 트랙 쌍 시드로 기계적 반복을 줄입니다.
 - **오버레이 (`OverlaySlot`)**: `sequential` 또는 최대 `maxParallelOverlays`개까지 `parallel` 공존 TTS/효과음 재생을 지원하며 좌/우/양쪽 채널 라우팅과 메인 음악 덕킹(`duckLevel`)을 적용합니다. 덕킹 값은 공지마다 다를 수 있으며, 공지 재생 중에 곡이 시작되거나 크로스페이드 핸드오프가 끝나면 설정 기본값이 아니라 마지막으로 시작한 공지의 값을 유지합니다(`SubDeck.duck`). 크로스페이드 중에는 두 곡의 페이드 게인과 이펙트 잔향에 이 값을 곱하므로, 병렬 공지 중에도 덕킹이 풀리지 않습니다. 순차 공지는 크로스페이드가 준비 중이거나 진행 중일 때, 그리고 핸드오프 뒤 덱을 멈추고 초기화하는 동안 기다립니다. 2차 리스너는 오버레이 자신의 트랙이 끝났을 때만 오버레이를 종료하며, 정리 작업은 2차 플레이어가 정리 대상 트랙을 아직 재생 중일 때만 멈춥니다.
+
+---
+
+## 네이티브 DSP 경계 (`mixer-native`)
+
+연산 밀도가 높은 블록 DSP와 오프라인 분석은 단일 Rust 크레이트 `mixer-native/` (`cdylib` + `rlib`, `panic = "unwind"`)로 선택적 가속합니다. `dev.arbjerg:native-loader:0.0.1`(프로덕션 `compileOnly`)이 JAR 내 `natives/linux-x86-64/libmixer_native.so`, `natives/linux-aarch64/libmixer_native.so`, `natives/win-x86-64/mixer_native.dll`에서 바이너리를 1회 로드합니다. 릴리스에는 macOS 바이너리가 없어 macOS에서는 Kotlin/lavadsp로 폴백하며, 로컬 `-PbuildNative=true` 빌드는 그대로 됩니다.
+
+- **수명 및 안전성**: `MixerNativeLoader`가 `ABI_VERSION`·기능 비트(`spatial`/`analysis`/`timescale`)·`-Dmixer.native.*` 및 기동 시 `MixerConfig` 플래그를 검증하고 상태를 `GET /mixer/info`에 노출합니다. 공통 `NativeBridge`와 도메인 브리지(`NativeSpatialBridge`, `NativeAnalysisBridge`, `NativeTimescaleBridge`)는 비-`internal` `@JvmStatic external` 메서드와 재사용 `DirectFloatBuffer`(`GetDirectBufferAddress` 제로카피, Rust 측 경계·정렬 검증)를 사용합니다. `NativeHandle`은 `AtomicLong` 포인터와 `AtomicInteger`(`CLOSED` 비트 + `inFlight` 카운트)로 오디오 스레드 무락 환경에서 double-free와 use-after-free를 동시에 방지합니다. 이 카운트는 동시 호출을 직렬화하지 않으므로, Rust가 상태를 가진 핸들마다 별도 플래그를 두고 동시에 들어온 두 번째 호출에 `BUSY`를 반환합니다. 모든 Rust 엔트리는 `catch_unwind`로 패닉을 차단하고 음수 `NativeError` 코드를 반환하며, `NativeError.describe`가 로그에 패닉 메시지를 덧붙입니다.
+- **이관 모듈 및 자동 폴백**:
+  - **공간음향**: `NativeFocusStage`·`NativeHrirStage`가 `SpatialProcessor` 아래 `SpatialStage`를 구현하며 150ms 램프와 안전한 지연 퇴역 큐를 Kotlin에 유지합니다. `GuildMixer.destroyWhen()`은 락 해제 후 `spatial.close()`를 호출하며, 오류 시 Kotlin 스테이지로 폴백합니다. NaN·무한대 입력 샘플은 무음으로 처리하고, 그래도 유한하지 않은 블록이 나오면 네이티브 스테이지를 초기화합니다.
+  - **오프라인 분석**: `BpmDetector`(단일 패스 통합), `KeyDetector`, `TransitionFeatureAnalyzer`(32초 스테레오 상한 다이렉트 버퍼 풀), 스트리밍 `LoudnessMeter`(`runSequentialSinglePass`의 `finally`에서 해제)를 가속하며 버퍼 초과·오류 시 Kotlin으로 폴백합니다. 스트리밍으로 동작하는 `LoudnessMeter`는 예외로, 시작한 뒤 오류가 나면 해당 스캔의 라우드니스 값이 나오지 않습니다.
+  - **타임스트레처**: `NativeTimescaleFilter`가 멀티채널 SIMD WSOLA로 청크별 정확한 `sourceMilliSamples`를 `SiphonFilter.processExact(...)`에 전달해 `pendingRates`를 우회합니다. WSOLA는 뒤로 접합해 소스를 다시 재생할 수 있으므로 이 진행량은 부호가 있으며 음수일 수 있습니다. 홉 경계(48kHz에서 256샘플)에서는 정확하고 홉 안에서는 보간한 값입니다. 초기화 실패 시 `LinkedTimescaleFilter`(SoundTouch), 스트리밍 중 오류 시 기존 `SiphonQueue` 스팬을 보존한 채 무변조 패스스루로 2단 폴백합니다.

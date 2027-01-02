@@ -1,0 +1,31 @@
+[package]
+name = "mixer_native"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+
+[lib]
+name = "mixer_native"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = ["spatial", "analysis", "timescale"]
+spatial = []
+analysis = []
+timescale = []
+# Test-only JNI probes for panic guarding, handle lifecycle, and buffer checks.
+# Never enable in release builds.
+test-hooks = []
+
+[dependencies]
+jni = "0.21"
+realfft = "3.4"
+rustfft = "6.2"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+# Mandatory: catch_unwind requires unwinding; "abort" would crash the JVM.
+panic = "unwind"

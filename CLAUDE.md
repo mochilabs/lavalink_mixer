@@ -12,7 +12,11 @@ Run from the repository root. CI uses JDK 17; Gradle is pinned by the wrapper.
 ./gradlew build -Pversion=1.2.3       # explicit version (MIXER_VERSION env var wins)
 ./gradlew test --tests 'io.github.mochilabs.mixer.GuildMixerProtocolTest'
 ./gradlew test --tests 'io.github.mochilabs.mixer.*BeatMatch*'
+./gradlew build -PbuildNative=true    # also build and bundle the Rust library (needs cargo)
+cargo test --manifest-path mixer-native/Cargo.toml --features test-hooks
 ```
+
+Without `-PbuildNative=true` the native parity tests are skipped, not failed.
 
 A full build takes about 4 minutes; run it in the background. There is no
 separate lint task. `docs/development.md` has a table mapping each kind of

@@ -2,3 +2,4 @@ build/
 .gradle/
 .jdks/
 .codebase-index/
+mixer-native/target/

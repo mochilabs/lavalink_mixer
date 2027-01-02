@@ -44,6 +44,8 @@ object BpmDetector {
     data class BpmResult(val bpm: Float, val firstBeatMs: Long, val confidence: Float) {
         val phaseMs: Long get() = firstBeatMs
     }
+
+    internal data class UnifiedResult(val bpm: BpmResult, val grid: ExtendedBeatGrid)
     /**
      * Frames-per-second of the envelope. 100 fps = 10ms resolution; parabolic
      * refinement recovers sub-hop period precision on top of that.
@@ -88,10 +90,17 @@ object BpmDetector {
         sampleRate: Int = 48000,
         minBpm: Float = 60f,
         maxBpm: Float = 200f,
+    ): BpmResult? = analyze(frames, sampleRate, minBpm, maxBpm, allowNative = true)
+
+    internal fun analyze(
+        frames: List<Array<FloatArray>>,
+        sampleRate: Int = 48000,
+        minBpm: Float = 60f,
+        maxBpm: Float = 200f,
+        allowNative: Boolean,
     ): BpmResult? {
-        val det = detect(frames, sampleRate, minBpm, maxBpm) ?: return null
-        val firstBeatMs = if (det.firstBeatIdx >= 0) (det.firstBeatIdx * HOP_MS).toLong() else 0L
-        return BpmResult(det.bpm, firstBeatMs, det.confidence)
+        val det = detect(frames, sampleRate, minBpm, maxBpm, allowNative) ?: return null
+        return toBpmResult(det)
     }
 
     /**
@@ -106,8 +115,17 @@ object BpmDetector {
         minBpm: Float = 60f,
         maxBpm: Float = 200f,
         windowStartMs: Long = 0L,
+    ): BeatGrid? = analyzeGrid(frames, sampleRate, minBpm, maxBpm, windowStartMs, allowNative = true)
+
+    internal fun analyzeGrid(
+        frames: List<Array<FloatArray>>,
+        sampleRate: Int = 48000,
+        minBpm: Float = 60f,
+        maxBpm: Float = 200f,
+        windowStartMs: Long = 0L,
+        allowNative: Boolean,
     ): BeatGrid? {
-        val det = detect(frames, sampleRate, minBpm, maxBpm) ?: return null
+        val det = detect(frames, sampleRate, minBpm, maxBpm, allowNative) ?: return null
         val periodMs = 60_000.0 / det.bpm
         val localPhaseMs = ((det.phaseHops * HOP_MS % periodMs) + periodMs) % periodMs
         val phaseMs = windowStartMs + round(localPhaseMs).toLong()
@@ -117,14 +135,53 @@ object BpmDetector {
             confidence = det.confidence,
         )
     }
+
     fun analyzeExtendedGrid(
         frames: List<Array<FloatArray>>,
         sampleRate: Int = 48000,
         minBpm: Float = 60f,
         maxBpm: Float = 200f,
         windowStartMs: Long = 0L,
+    ): ExtendedBeatGrid? = analyzeExtendedGrid(frames, sampleRate, minBpm, maxBpm, windowStartMs, allowNative = true)
+
+    internal fun analyzeExtendedGrid(
+        frames: List<Array<FloatArray>>,
+        sampleRate: Int = 48000,
+        minBpm: Float = 60f,
+        maxBpm: Float = 200f,
+        windowStartMs: Long = 0L,
+        allowNative: Boolean,
     ): ExtendedBeatGrid? {
-        val det = detect(frames, sampleRate, minBpm, maxBpm) ?: return null
+        val det = detect(frames, sampleRate, minBpm, maxBpm, allowNative) ?: return null
+        return toExtendedBeatGrid(det, sampleRate, windowStartMs)
+    }
+
+    /** Single detection pass returning both [BpmResult] and [ExtendedBeatGrid]. */
+    internal fun analyzeUnified(
+        frames: List<Array<FloatArray>>,
+        sampleRate: Int = 48000,
+        minBpm: Float = 60f,
+        maxBpm: Float = 200f,
+        windowStartMs: Long = 0L,
+        allowNative: Boolean = true,
+        packed: PackedPcm? = null,
+    ): UnifiedResult? {
+        val det = if (packed != null && allowNative && MixerNativeLoader.isAnalysisAvailable(true, true)) {
+            detectNative(packed, sampleRate, minBpm, maxBpm, allowKotlinFallback = {
+                detectKotlin(frames, sampleRate, minBpm, maxBpm)
+            })
+        } else {
+            detect(frames, sampleRate, minBpm, maxBpm, allowNative)
+        } ?: return null
+        return UnifiedResult(toBpmResult(det), toExtendedBeatGrid(det, sampleRate, windowStartMs))
+    }
+
+    private fun toBpmResult(det: Detection): BpmResult {
+        val firstBeatMs = if (det.firstBeatIdx >= 0) (det.firstBeatIdx * HOP_MS).toLong() else 0L
+        return BpmResult(det.bpm, firstBeatMs, det.confidence)
+    }
+
+    private fun toExtendedBeatGrid(det: Detection, sampleRate: Int, windowStartMs: Long): ExtendedBeatGrid {
         val periodSamples = (sampleRate.toDouble() * 60.0) / det.bpm.toDouble()
         val hopSamples = (sampleRate.toDouble() * HOP_MS / 1000.0)
         val windowStartSamples = Math.round(windowStartMs.toDouble() * sampleRate.toDouble() / 1000.0)
@@ -162,7 +219,65 @@ object BpmDetector {
         val downbeatConfidence: Float = 0.0f,
         val isNon44Meter: Boolean = false,
     )
+
     private fun detect(
+        frames: List<Array<FloatArray>>,
+        sampleRate: Int,
+        minBpm: Float,
+        maxBpm: Float,
+        allowNative: Boolean,
+    ): Detection? {
+        if (allowNative && frames.isNotEmpty() && MixerNativeLoader.isAnalysisAvailable(true, true)) {
+            var nativeAttempted = false
+            var nativeResult: Detection? = null
+            val packedOk = NativeAnalysisBuffers.withPackedPcm(frames) { packed ->
+                nativeAttempted = true
+                nativeResult = detectNative(packed, sampleRate, minBpm, maxBpm) {
+                    detectKotlin(frames, sampleRate, minBpm, maxBpm)
+                }
+            }
+            if (packedOk != null && nativeAttempted) return nativeResult
+        }
+        return detectKotlin(frames, sampleRate, minBpm, maxBpm)
+    }
+
+    private inline fun detectNative(
+        packed: PackedPcm,
+        sampleRate: Int,
+        minBpm: Float,
+        maxBpm: Float,
+        allowKotlinFallback: () -> Detection?,
+    ): Detection? {
+        val out = DoubleArray(NativeAnalysisBridge.BPM_OUT_LEN)
+        val rc = NativeAnalysisBridge.nativeDetectBpm(
+            packed.buffer.bytes,
+            packed.channels,
+            packed.frames,
+            sampleRate,
+            minBpm,
+            maxBpm,
+            out,
+        )
+        if (rc != NativeError.OK.code) {
+            NativeLog.warn(
+                "analysis.bpm",
+                "BPM detection failed (${packed.channels} ch, ${packed.frames} samples): ${NativeError.describe(rc)}; using Kotlin",
+            )
+            return allowKotlinFallback()
+        }
+        if (out[0] != 0.0) return null
+        return Detection(
+            bpm = out[1].toFloat(),
+            confidence = out[2].toFloat(),
+            firstBeatIdx = out[3].toInt(),
+            phaseHops = out[4],
+            downbeatHopOffset = out[5],
+            downbeatConfidence = out[6].toFloat(),
+            isNon44Meter = out[7] != 0.0,
+        )
+    }
+
+    private fun detectKotlin(
         frames: List<Array<FloatArray>>,
         sampleRate: Int,
         minBpm: Float,

@@ -41,7 +41,83 @@ object TransitionFeatureAnalyzer {
     private const val MAX_SAMPLES = SOURCE_RATE * 62
     private const val SILENCE = 0.001f
 
-    fun analyze(frames: List<Array<FloatArray>>, windowStartMs: Long = 0L, grid: ExtendedBeatGrid? = null): TransitionFeatures {
+    fun analyze(frames: List<Array<FloatArray>>, windowStartMs: Long = 0L, grid: ExtendedBeatGrid? = null): TransitionFeatures =
+        analyze(frames, windowStartMs, grid, allowNative = true, packed = null)
+
+    internal fun analyze(
+        frames: List<Array<FloatArray>>,
+        windowStartMs: Long = 0L,
+        grid: ExtendedBeatGrid? = null,
+        allowNative: Boolean,
+        packed: PackedPcm? = null,
+    ): TransitionFeatures {
+        if (allowNative && frames.isNotEmpty() && MixerNativeLoader.isAnalysisAvailable(true, true)) {
+            if (packed != null) {
+                analyzeNative(packed, windowStartMs, grid)?.let { return it }
+            } else {
+                var nativeRes: TransitionFeatures? = null
+                NativeAnalysisBuffers.withPackedPcm(frames, maxFrames = MAX_SAMPLES, requireUniformChannels = true) { p ->
+                    nativeRes = analyzeNative(p, windowStartMs, grid)
+                }
+                if (nativeRes != null) return nativeRes!!
+            }
+        }
+        return analyzeKotlin(frames, windowStartMs, grid)
+    }
+
+    private fun analyzeNative(packed: PackedPcm, windowStartMs: Long, grid: ExtendedBeatGrid?): TransitionFeatures? {
+        val header = DoubleArray(NativeAnalysisBridge.FEATURES_HEADER_LEN)
+        val candBuf = DoubleArray(NativeAnalysisBridge.FEATURES_CANDIDATES_LEN)
+        val hasGrid = grid != null
+        val periodMs = grid?.periodMs ?: 0.0
+        val rc = NativeAnalysisBridge.nativeAnalyzeFeatures(
+            packed.buffer.bytes,
+            packed.channels,
+            packed.frames,
+            windowStartMs,
+            hasGrid,
+            periodMs,
+            header,
+            candBuf,
+        )
+        if (rc != NativeError.OK.code) {
+            NativeLog.warn(
+                "analysis.features",
+                "transition feature analysis failed (${packed.channels} ch, ${packed.frames} samples): ${NativeError.describe(rc)}; using Kotlin",
+            )
+            return null
+        }
+        val candCount = header[20].toInt().coerceIn(0, 8)
+        val candidates = ArrayList<TransitionCandidate>(candCount)
+        for (i in 0 until candCount) {
+            candidates.add(TransitionCandidate(candBuf[i * 2].toLong(), candBuf[i * 2 + 1].toFloat()))
+        }
+        val unknownReason = when (header[13].toInt()) {
+            1 -> "empty_audio"
+            2 -> "short_window"
+            3 -> "silence"
+            else -> null
+        }
+        return TransitionFeatures(
+            windowStartMs = header[0].toLong(),
+            windowEndMs = header[1].toLong(),
+            rms = header[2].toFloat(),
+            rhythmicStability = if (header[3] != 0.0) header[4].toFloat() else null,
+            key = KeyDetector.decodeKeyEstimate(header[5].toInt(), header[6].toInt(), header[7].toInt(), header[8].toFloat()),
+            candidates = candidates,
+            leadingSilenceMs = header[9].toLong(),
+            trailingSilenceMs = header[10].toLong(),
+            phraseConfidence = header[11].toFloat(),
+            phraseBoundaryMs = header[12].toLong(),
+            unknownReason = unknownReason,
+            endRms = header[14].toFloat(),
+            peakBodyRms = header[15].toFloat(),
+            outroStartMs = if (header[16] != 0.0) header[17].toLong() else null,
+            introDropMs = if (header[18] != 0.0) header[19].toLong() else null,
+        )
+    }
+
+    private fun analyzeKotlin(frames: List<Array<FloatArray>>, windowStartMs: Long, grid: ExtendedBeatGrid?): TransitionFeatures {
         val count = frames.sumOf { it.firstOrNull()?.size?.toLong() ?: 0L }.coerceAtMost(MAX_SAMPLES.toLong()).toInt()
         if (count == 0) return TransitionFeatures(windowStartMs, windowStartMs, 0f, null,
             KeyEstimate.Unknown("empty_audio"), emptyList(), unknownReason = "empty_audio")

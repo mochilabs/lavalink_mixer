@@ -905,7 +905,7 @@ internal class CrossfadeEngine(
                     return null
                 }
                 val duration = handoff.clone.duration
-                val positionMs = (handoff.subStartPositionMs + source / 1000L * 1000L / SAMPLE_RATE).let {
+                val positionMs = (handoff.subStartPositionMs + ((source + 500L) / 1000L) * 1000L / SAMPLE_RATE).let {
                     if (duration > 0) it.coerceIn(0L, duration) else it.coerceAtLeast(0L)
                 }
                 // Runs before the clone's executor exists: this becomes its initial seek.

@@ -1,0 +1,77 @@
+name: Native Build Matrix
+
+on:
+  pull_request:
+    paths:
+      - 'mixer-native/**'
+      - '.github/workflows/native.yml'
+  workflow_call:
+  workflow_dispatch:
+
+# A new commit on a PR replaces its running build. Other runs (main, releases) never cancel each other.
+concurrency:
+  group: native-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  linux-x86-64:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: mixer-native
+      - run: cargo build --release --manifest-path mixer-native/Cargo.toml --target x86_64-unknown-linux-gnu
+      - run: |
+          mkdir -p dist/natives/linux-x86-64
+          cp mixer-native/target/x86_64-unknown-linux-gnu/release/libmixer_native.so dist/natives/linux-x86-64/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-linux-x86-64
+          path: dist/natives/
+
+  linux-aarch64:
+    runs-on: ubuntu-22.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-gnu
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: mixer-native
+      # Runs on real ARM hardware: the NEON kernels are compiled out on x86.
+      - run: cargo test --release --manifest-path mixer-native/Cargo.toml --features test-hooks
+      - run: cargo build --release --manifest-path mixer-native/Cargo.toml --target aarch64-unknown-linux-gnu
+      - run: |
+          mkdir -p dist/natives/linux-aarch64
+          cp mixer-native/target/aarch64-unknown-linux-gnu/release/libmixer_native.so dist/natives/linux-aarch64/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-linux-aarch64
+          path: dist/natives/
+
+  win-x86-64:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: mixer-native
+      - env:
+          RUSTFLAGS: "-C target-feature=+crt-static"
+        run: cargo build --release --manifest-path mixer-native/Cargo.toml --target x86_64-pc-windows-msvc
+      - shell: bash
+        run: |
+          mkdir -p dist/natives/win-x86-64
+          cp mixer-native/target/x86_64-pc-windows-msvc/release/mixer_native.dll dist/natives/win-x86-64/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-win-x86-64
+          path: dist/natives/

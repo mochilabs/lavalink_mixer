@@ -241,5 +241,15 @@ class SiphonQueueTest {
         assertEquals(4, q.pendingSamples)
     }
 
+    @Test
+    fun `negative source progress telescopes across partial reads`() {
+        for (chunk in listOf(1, 3, 7, 256)) {
+            val q = SiphonQueue()
+            q.pushExact(arrayOf(FloatArray(256)), 0, 256, 300_000L)
+            q.pushExact(arrayOf(FloatArray(256)), 0, 256, -128_000L)
+            var source = 0L
+            while (q.pendingSamples > 0) source += q.discard(chunk).sourceMilliSamples
+            assertEquals(172_000L, source, "chunk=$chunk")
+        }
+    }
 }
-

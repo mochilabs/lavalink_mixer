@@ -23,6 +23,10 @@ data class PluginInfoResponse(
     val incomingStartPositionSupported: Boolean,
     val outgoingEndPositionSupported: Boolean,
     val keyDetectionSupported: Boolean,
+    val nativeLoaded: Boolean = false,
+    val nativeAbiVersion: Int? = null,
+    val nativeFeatures: Int = 0,
+    val nativeFallbackReason: String? = null,
 )
 
 @Serializable
@@ -272,16 +276,22 @@ data class MixerState(
 class MixerRestHandler(private val plugin: MixerPlugin) {
 
     @GetMapping("/mixer/info")
-    fun info(): ResponseEntity<PluginInfoResponse> =
-        ResponseEntity.ok(
+    fun info(): ResponseEntity<PluginInfoResponse> {
+        val native = plugin.nativeInfo()
+        return ResponseEntity.ok(
             PluginInfoResponse(
                 protocolVersion = MixerVersion.PROTOCOL_VERSION,
                 version = MixerVersion.version,
                 incomingStartPositionSupported = true,
                 outgoingEndPositionSupported = true,
                 keyDetectionSupported = true,
+                nativeLoaded = native.nativeLoaded,
+                nativeAbiVersion = native.nativeAbiVersion,
+                nativeFeatures = native.nativeFeatures,
+                nativeFallbackReason = native.nativeFallbackReason,
             )
         )
+    }
 
     @PostMapping("/mixer/queue/arm")
     fun arm(

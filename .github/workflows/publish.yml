@@ -11,7 +11,11 @@ on:
         type: string
 
 jobs:
+  native:
+    uses: ./.github/workflows/native.yml
+
   publish:
+    needs: native
     runs-on: ubuntu-latest
     permissions:
       packages: write
@@ -29,6 +33,13 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Download native artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: native-*
+          path: build/generated/resources/natives
+          merge-multiple: true
+
       - name: Resolve version
         id: ver
         run: |
@@ -43,4 +54,4 @@ jobs:
         env:
           GRADLE_PUBLISH_USER: ${{ github.actor }}
           GRADLE_PUBLISH_KEY: ${{ secrets.GITHUB_TOKEN }}
-        run: chmod +x gradlew && ./gradlew publish -Pversion=${{ steps.ver.outputs.version }}
+        run: chmod +x gradlew && ./gradlew publish -Pversion=${{ steps.ver.outputs.version }} -PnativeResourcesDir=$PWD/build/generated/resources
